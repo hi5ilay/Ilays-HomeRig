@@ -11,6 +11,7 @@ use crate::workspace::Workspace;
 
 const MAX_FILES: usize = 200;
 const MAX_MATCHES: usize = 100;
+const MAX_SUGGESTED_FROM: usize = 20_000;
 const MAX_SEARCHED_BYTES: u64 = 1024 * 1024;
 const MAX_LINE_CHARS: usize = 240;
 
@@ -42,6 +43,23 @@ pub fn search_text(workspace: &Workspace, pattern: &str, folder: Option<&str>, g
         .take(MAX_MATCHES + 1)
         .collect();
     Ok(listing(hits, MAX_MATCHES, "No matches"))
+}
+
+/// Files whose path contains `query`, those whose name starts with it first.
+pub fn suggest_files(workspace: &Workspace, query: &str, limit: usize) -> Vec<String> {
+    let query = query.to_lowercase();
+    let rank = |path: &str| {
+        let path = path.to_lowercase();
+        let name = path.rsplit('/').next().unwrap_or(&path);
+        (!name.starts_with(&query), !name.contains(&query), path.len())
+    };
+    let mut found: Vec<String> = files(workspace, workspace.root())
+        .take(MAX_SUGGESTED_FROM)
+        .filter(|path| path.to_lowercase().contains(&query))
+        .collect();
+    found.sort_by_key(|path| rank(path));
+    found.truncate(limit);
+    found
 }
 
 fn files<'a>(workspace: &'a Workspace, start: &Path) -> impl Iterator<Item = String> + 'a {
@@ -112,5 +130,18 @@ mod tests {
         assert_eq!(search_text(&ws, "start", None, None).unwrap(), "src/deep/util.rs:1: fn start() {}\nsrc/main.rs:2: Start();");
         assert_eq!(search_text(&ws, "Start", None, None).unwrap(), "src/main.rs:2: Start();");
         assert_eq!(search_text(&ws, "main() {", None, Some("*.rs")).unwrap(), "src/main.rs:1: fn main() {");
+    }
+
+    #[test]
+    fn suggests_files_by_name_first() {
+        let dir = tempfile::tempdir().unwrap();
+        for path in ["src/login.rs", "login/readme.md", "docs/old-login.md"] {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let workspace = Workspace::open(dir.path()).unwrap();
+        assert_eq!(suggest_files(&workspace, "Login", 5), ["src/login.rs", "docs/old-login.md", "login/readme.md"]);
+        assert_eq!(suggest_files(&workspace, "", 1).len(), 1);
     }
 }

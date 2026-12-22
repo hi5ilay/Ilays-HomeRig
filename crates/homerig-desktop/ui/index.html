@@ -7,13 +7,17 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="chat.css">
   <link rel="stylesheet" href="overlays.css">
+  <link rel="stylesheet" href="dashboard.css">
   <script type="module" src="app.js"></script>
 </head>
 <body>
   <aside class="sidebar">
     <div class="brand" data-tauri-drag-region>Ilay's HomeRig</div>
     <button id="new-chat" class="row-button" type="button"><i data-icon="compose"></i>New chat</button>
-    <nav id="sessions" aria-label="Chats"></nav>
+    <button id="open-dashboard" class="row-button" type="button"><i data-icon="pulse"></i>Dashboard</button>
+    <div class="side-head"><span>Projects</span><button id="add-project" class="icon-button" type="button" aria-label="Add a project folder" title="Add a project folder"><i data-icon="plus"></i></button></div>
+    <nav id="sessions" aria-label="Projects and chats"></nav>
+    <button id="strip" type="button" title="Open the dashboard"></button>
     <button id="open-settings" class="row-button" type="button"><i data-icon="gear"></i>Settings</button>
   </aside>
 
@@ -34,12 +38,13 @@
         <section id="transcript" aria-label="Chat"><div id="items"></div></section>
         <h2 id="headline">What should we build?</h2>
         <div class="dock">
+          <div id="suggest" role="listbox" aria-label="Suggestions" hidden></div>
           <div id="plan" hidden></div>
           <div id="approval" hidden></div>
           <form id="composer">
             <textarea id="message" rows="1" aria-label="Message" placeholder="Describe a task"></textarea>
             <div class="controls">
-              <button id="folder" class="text-button" type="button"><i data-icon="folder"></i><span></span></button>
+              <button id="folder" class="text-button" type="button" aria-haspopup="menu"><i data-icon="folder"></i><span></span><i data-icon="chevron"></i></button>
               <button id="mode" class="text-button" type="button" aria-haspopup="menu"><i data-icon="shield"></i><span></span><i data-icon="chevron"></i></button>
               <span class="grow"></span>
               <span id="context" hidden></span>
@@ -48,9 +53,25 @@
               <button id="send" class="round" type="submit" aria-label="Send" disabled><i data-icon="arrow"></i></button>
             </div>
           </form>
-          <p id="hint" hidden></p>
+          <p id="hint"></p>
         </div>
       </main>
+
+      <section id="dashboard" aria-labelledby="dashboard-title" hidden>
+        <h2 id="dashboard-title">Dashboard</h2>
+        <div class="section-line"><h3>Engine</h3><span id="engine-name"></span></div>
+        <div class="engine-line"><span id="engine-state" role="status"></span><button id="engine-connect" class="text-button wanted" type="button">Connect a model server</button></div>
+        <div id="engine-tiles" class="tiles" style="margin-top: 12px"></div>
+        <div class="section-line"><h3>This computer</h3></div>
+        <div id="computer-tiles" class="tiles"></div>
+        <div class="table">
+          <table id="requests" hidden>
+            <caption class="section-line"><h3>Latest requests</h3></caption>
+            <thead><tr><th>Time</th><th>Prompt</th><th>Cached</th><th>Written</th><th>Speed</th><th>VRAM hit</th><th>RAM hit</th><th>From SSD</th><th>Took</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
 
       <aside id="changes" aria-label="Changed files" hidden>
         <div class="changes-head">
@@ -90,6 +111,11 @@
         <div class="actions"><button type="button" class="text-button" data-cancel>Cancel</button><button class="solid" type="submit">Save</button></div>
       </form>
     </section>
+  </dialog>
+
+  <dialog id="info" aria-labelledby="info-title">
+    <div class="dialog-head"><h2 id="info-title"></h2><button type="button" class="icon-button" data-close aria-label="Close"><i data-icon="close"></i></button></div>
+    <dl id="info-rows"></dl>
   </dialog>
 
   <div id="toast" role="status" hidden></div>

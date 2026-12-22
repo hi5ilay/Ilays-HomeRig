@@ -80,8 +80,14 @@ pub fn provider(connection: &Connection) -> Result<HttpProvider, String> {
     HttpProvider::new(&connection.base_url, keys::read(&connection.id)?).map_err(|e| e.to_string())
 }
 
-/// Starts a turn and returns at once. The window hears the rest as updates.
-pub fn start(app: &AppHandle, session: Session, text: String) -> Result<(), String> {
+/// What a chat is started for.
+pub enum Work {
+    Message(String),
+    Compact,
+}
+
+/// Starts the work and returns at once. The window hears the rest as updates.
+pub fn start(app: &AppHandle, session: Session, work: Work) -> Result<(), String> {
     let state = app.state::<AppState>();
     let settings = state.settings();
     let choice = settings.model.clone().ok_or("Pick a model first.")?;
@@ -98,7 +104,7 @@ pub fn start(app: &AppHandle, session: Session, text: String) -> Result<(), Stri
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let id = session.id.clone();
-        let work = run(app.clone(), observer.clone(), session, text, settings, connection, choice, cancel);
+        let work = run(app.clone(), observer.clone(), session, work, settings, connection, choice, cancel);
         // Its own task, so that a crash still ends the run in the window.
         let result = tauri::async_runtime::spawn(work).await;
         app.state::<AppState>().running().remove(&id);
@@ -117,7 +123,7 @@ async fn run(
     app: AppHandle,
     observer: Arc<WindowObserver>,
     mut session: Session,
-    text: String,
+    work: Work,
     settings: Settings,
     connection: Connection,
     choice: ModelChoice,
@@ -140,8 +146,10 @@ async fn run(
         Ok(prepared) => prepared,
         Err(error) => {
             // Keep what the user wrote, so nothing has to be typed again.
-            session.begin_turn(&text);
-            state.store.save(&session)?;
+            if let Work::Message(text) = &work {
+                session.begin_turn(text);
+                state.store.save(&session)?;
+            }
             return Err(error);
         }
     };
@@ -153,7 +161,10 @@ async fn run(
         home: Some(state.home.clone()),
     };
     let options = TurnOptions { model: choice.model, mode: settings.mode, context_tokens };
-    agent.run_turn(&mut session, &text, &options, &cancel).await
+    match work {
+        Work::Message(text) => agent.run_turn(&mut session, &text, &options, &cancel).await,
+        Work::Compact => agent.compact(&mut session, &options, &cancel).await,
+    }
 }
 
 async fn external_tools(state: &AppState, settings: &Settings, observer: &WindowObserver) -> Vec<Arc<dyn ExternalTools>> {

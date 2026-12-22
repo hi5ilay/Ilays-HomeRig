@@ -1,11 +1,11 @@
 //! What the window can ask for.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use futures_util::future::join_all;
 use homerig_core::agent::Decision;
 use homerig_core::permission::Mode;
+use homerig_core::prompts;
 use homerig_core::provider::{HttpProvider, ModelInfo};
 use homerig_core::session::{Session, SessionInfo};
 use homerig_core::settings::{Connection, McpServer, ModelChoice, Settings};
@@ -13,9 +13,10 @@ use homerig_core::workspace::{without_verbatim, Workspace};
 use homerig_core::Error;
 use serde::Serialize;
 use tauri::{AppHandle, State};
-use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
+use crate::projects::with_projects;
+use crate::runner::Work;
 use crate::state::AppState;
 use crate::view::{session_view, SessionView};
 use crate::{keys, render, runner};
@@ -47,8 +48,13 @@ pub struct FoundServer {
 }
 
 #[tauri::command]
-pub fn boot(state: State<'_, AppState>) -> Boot {
-    Boot { settings: state.settings(), sessions: state.store.list() }
+pub fn boot(state: State<'_, AppState>) -> Answer<Boot> {
+    let sessions = state.store.list();
+    let settings = match state.settings() {
+        settings if settings.projects.is_some() => settings,
+        _ => state.update_settings(|s| with_projects(s, &sessions)).map_err(text)?,
+    };
+    Ok(Boot { settings, sessions })
 }
 
 #[tauri::command]
@@ -126,18 +132,6 @@ pub async fn save_mcp_servers(state: State<'_, AppState>, servers: Vec<McpServer
 }
 
 #[tauri::command]
-pub async fn pick_folder(app: AppHandle, state: State<'_, AppState>) -> Answer<Option<Settings>> {
-    let (send, picked) = tokio::sync::oneshot::channel();
-    app.dialog().file().pick_folder(move |folder| {
-        // Nobody is waiting any more only if the window was closed.
-        let _ = send.send(folder);
-    });
-    let Some(folder) = picked.await.ok().flatten() else { return Ok(None) };
-    let folder: PathBuf = folder.into_path().map_err(text)?;
-    state.update_settings(|s| Settings { last_folder: Some(folder), ..s }).map(Some).map_err(text)
-}
-
-#[tauri::command]
 pub fn open_session(state: State<'_, AppState>, id: String) -> Answer<SessionView> {
     let session = state.store.load(&id).map_err(text)?;
     let running = state.running();
@@ -161,7 +155,7 @@ pub fn send(app: AppHandle, state: State<'_, AppState>, id: Option<String>, mess
     if message.is_empty() {
         return Err("Write a message first.".into());
     }
-    let session = match id {
+    let mut session = match id {
         Some(id) if state.is_running(&id) => return Err("This chat is still working.".into()),
         Some(id) => state.store.load(&id).map_err(text)?,
         None => {
@@ -170,9 +164,35 @@ pub fn send(app: AppHandle, state: State<'_, AppState>, id: Option<String>, mess
             Session::new(&without_verbatim(workspace.root()))
         }
     };
+    let workspace = Workspace::open(&session.workspace).map_err(text)?;
+    if let Some(instructions) = prompts::expand(&workspace, &state.home, &message).map_err(text)? {
+        session.add_note(&instructions);
+    }
     let info = session.info();
-    runner::start(&app, session, message)?;
+    runner::start(&app, session, Work::Message(message))?;
     Ok(info)
+}
+
+/// Summarizes the older part of a chat to free up context.
+#[tauri::command]
+pub fn compact(app: AppHandle, state: State<'_, AppState>, id: String) -> Answer<()> {
+    if state.is_running(&id) {
+        return Err("This chat is still working.".into());
+    }
+    runner::start(&app, state.store.load(&id).map_err(text)?, Work::Compact)
+}
+
+#[tauri::command]
+pub fn rename_session(state: State<'_, AppState>, id: String, title: String) -> Answer<SessionInfo> {
+    // Held until the end, so that the chat cannot start in between.
+    let running = state.running();
+    if running.contains_key(&id) {
+        return Err("Wait until this chat is done, then rename it.".into());
+    }
+    let mut session = state.store.load(&id).map_err(text)?;
+    session.rename(&title).map_err(text)?;
+    state.store.save(&session).map_err(text)?;
+    Ok(session.info())
 }
 
 #[tauri::command]

@@ -111,6 +111,21 @@ impl Session {
         self.messages.push(Message { note, ..Message::user(text) });
     }
 
+    /// Adds something the model should know at the start of the next turn.
+    pub fn add_note(&mut self, text: &str) {
+        self.note = Some(self.note.take().map_or_else(|| text.to_string(), |note| format!("{note}\n\n{text}")));
+    }
+
+    /// Gives the chat a new name. An empty one is refused.
+    pub fn rename(&mut self, title: &str) -> Result<()> {
+        let title: String = title.trim().chars().take(TITLE_CHARS).collect();
+        if title.is_empty() {
+            return Err(Error::tool("Write the new name after the command, like /rename Login bug"));
+        }
+        self.title = title;
+        Ok(())
+    }
+
     /// Answers tool calls that never got a result, because the turn was
     /// stopped or failed. Model servers reject a chat with open calls.
     pub fn close_open_calls(&mut self, reason: &str) {

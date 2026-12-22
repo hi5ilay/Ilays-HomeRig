@@ -88,4 +88,7 @@ pub struct ToolSpec {
 pub struct Usage {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
+    /// Prompt tokens the server still had from before, if it says.
+    #[serde(default)]
+    pub cached_tokens: Option<u64>,
 }

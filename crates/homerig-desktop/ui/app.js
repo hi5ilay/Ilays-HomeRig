@@ -1,72 +1,35 @@
 // Starts the window and connects its parts.
 
 import * as chat from "./chat.js";
-import { $, button, call, drawIcons, el, folderName, icon, toast } from "./dom.js";
-import { setupMenu } from "./menu.js";
+import * as commands from "./commands.js";
+import * as dashboard from "./dashboard.js";
+import { $, button, call, drawIcons, el, folderName, toast } from "./dom.js";
+import { setupInfo, showInfo } from "./info.js";
+import { menuItem, openMenu, setupMenu } from "./menu.js";
 import * as settingsView from "./settings.js";
+import * as sidebar from "./sidebar.js";
+import * as suggest from "./suggest.js";
 
 let settings = null;
-let sessions = [];
-const working = new Set();
 /** Updates that arrive before the window knows which chat they belong to. */
 let held = null;
 
-function age(time) {
-  const minutes = Math.floor((Date.now() - time) / 60_000);
-  if (minutes < 1) return "now";
-  if (minutes < 60) return `${minutes}m`;
-  return minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
-}
-
-function drawSessions() {
-  const groups = Map.groupBy(sessions, (session) => session.workspace);
-  $("sessions").replaceChildren(...[...groups].flatMap(([folder, list]) => [
-    el("div", { class: "group", text: folderName(folder), title: folder }),
-    ...list.map(drawSession),
-  ]));
-}
-
-function drawSession(session) {
-  const isRunning = working.has(session.id);
-  const classes = ["session", session.id === chat.currentId() && "current", isRunning && "running"];
-  const remove = button("", (event) => deleteChat(event.currentTarget, session.id), { class: "delete", "aria-label": `Delete ${session.title}` });
-  remove.append(icon("close"));
-  return el("div", { class: classes.filter(Boolean).join(" ") },
-    button(session.title, () => openChat(session.id), { class: "open", title: session.title }),
-    el("span", { class: "age", text: isRunning ? "" : age(session.updatedMs) }), !isRunning && remove);
-}
-
-async function openChat(id) {
-  await chat.open(id);
-  fitMessage();
-  drawSessions();
-}
-
-/** The first click asks, the second one deletes. */
-async function deleteChat(target, id) {
-  if (target.textContent !== "Delete?") {
-    target.textContent = "Delete?";
-    return;
-  }
-  if ((await call("delete_session", { id })) !== undefined && id === chat.currentId()) chat.startNew();
-  await refreshSessions();
-}
-
-async function refreshSessions() {
-  sessions = (await call("sessions")) ?? sessions;
-  drawSessions();
-}
-
 function drawSettings(next) {
   settings = next;
-  const { lastFolder: folder, model, mode, connections } = settings;
-  setControl("folder", folder ? folderName(folder) : "Choose folder", folder);
+  sidebar.useSettings(settings);
+  const { model, mode, connections } = settings;
+  drawFolder();
   setControl("model", model ? model.label || model.model : "Choose model", model);
   $("mode").querySelector("span").textContent = settingsView.modeName(mode);
-  $("hint").hidden = connections.length > 0;
-  if (connections.length === 0) {
-    $("hint").replaceChildren(button("Connect a model server to start", settingsView.openSettings, { class: "text-button wanted", style: "margin: auto" }));
-  }
+  $("hint").replaceChildren(connections.length > 0 ? "Type / for commands and @ to mention a file"
+    : button("Connect a model server to start", settingsView.openSettings, { class: "text-button wanted" }));
+}
+
+/** A chat stays in its own folder; a new one uses the current project. */
+function drawFolder() {
+  const folder = chat.folder() ?? settings.lastFolder;
+  setControl("folder", folder ? folderName(folder) : "Choose project", folder);
+  $("headline").textContent = folder ? `What should we build in ${folderName(folder)}?` : "What should we build?";
 }
 
 function setControl(id, text, isSet) {
@@ -75,41 +38,97 @@ function setControl(id, text, isSet) {
   $(id).classList.toggle("wanted", !isSet);
 }
 
-async function pickFolder() {
-  const next = await call("pick_folder");
-  if (!next) return;
-  settingsView.use(next);
-  // A chat belongs to one folder, so another folder means another chat.
-  if (chat.currentId() !== null) newChat();
+function openProjects() {
+  const current = chat.folder() ?? settings.lastFolder;
+  openMenu($("folder"),
+    ...(settings.projects ?? []).map((folder) => menuItem({ title: folderName(folder), detail: folder, checked: folder === current, click: () => newChatIn(folder) })),
+    settings.projects?.length > 0 && el("hr"),
+    menuItem({ title: "Add a folder", click: addProject }));
+}
+
+async function addProject() {
+  if (settingsView.use(await call("pick_folder"))) newChat();
+}
+
+async function newChatIn(folder) {
+  if (settingsView.use(await call("use_project", { folder }))) newChat();
 }
 
 function newChat() {
+  dashboard.show(false);
   chat.startNew();
-  drawSessions();
+  drawFolder();
+  sidebar.draw();
   $("message").focus();
 }
 
-async function send(event) {
+async function openChat(id) {
+  dashboard.show(false);
+  await chat.open(id);
+  drawFolder();
+  fitMessage();
+  sidebar.draw();
+}
+
+function showDashboard() {
+  dashboard.show(true);
+  sidebar.draw();
+}
+
+async function submit(event) {
   event?.preventDefault();
-  const message = $("message").value.trim();
-  if (!message || chat.isRunning() || held) return;
+  const text = $("message").value.trim();
+  if (!text || held) return;
+  suggest.close();
+  const outcome = text.startsWith("/") ? await commands.run(text) : "send";
+  if (outcome === "done") clearMessage();
+  else if (outcome === "send") await send(text);
+}
+
+function clearMessage() {
+  $("message").value = "";
+  fitMessage();
+}
+
+async function send(message) {
+  if (chat.isRunning() || held) return undefined;
   if (!settings.model) return settingsView.openModels();
+  if (!chat.folder() && !settings.lastFolder) return openProjects();
   held = [];
   const info = await call("send", { id: chat.currentId(), message });
   if (info) {
     $("message").value = "";
-    working.add(info.id);
+    sidebar.working.add(info.id);
     await chat.begin(info, message);
     fitMessage();
+    sidebar.addSession({ ...info, title: info.title === "New chat" ? message.replace(/\s+/g, " ").slice(0, 60) : info.title });
   }
+  return release();
+}
+
+/** Runs something in a chat that is not a message, such as /compact. */
+async function work(id, start) {
+  held = [];
+  if ((await start()) !== undefined) {
+    sidebar.working.add(id);
+    chat.beginWork();
+    sidebar.draw();
+  }
+  release();
+}
+
+function release() {
   const waiting = held;
   held = null;
   waiting.forEach(receive);
-  if (!info) return;
-  // A new chat is listed at once, before it has been saved.
-  const title = message.replace(/\s+/g, " ").slice(0, 60);
-  if (!sessions.some((s) => s.id === info.id)) sessions = [{ ...info, title }, ...sessions];
-  drawSessions();
+}
+
+function receive(payload) {
+  if (held) return held.push(payload);
+  const { sessionId, update } = payload;
+  if (update.type === "finished") sidebar.working.delete(sessionId);
+  if (update.event?.type === "context") dashboard.measure(update.event);
+  return chat.update(payload);
 }
 
 function fitMessage() {
@@ -120,7 +139,7 @@ function fitMessage() {
 }
 
 async function onClick(event) {
-  const link = event.target.closest(".body a");
+  const link = event.target.closest(".body a, #info a");
   if (link) {
     event.preventDefault();
     if (link.getAttribute("href")) await call("open_link", { url: link.href });
@@ -132,25 +151,20 @@ async function onClick(event) {
   }
 }
 
-function receive(payload) {
-  if (held) return held.push(payload);
-  if (payload.update.type === "finished") working.delete(payload.sessionId);
-  return chat.update(payload);
-}
-
 function connectControls() {
-  $("new-chat").addEventListener("click", newChat);
-  $("open-settings").addEventListener("click", settingsView.openSettings);
-  $("model").addEventListener("click", settingsView.openModels);
-  $("mode").addEventListener("click", settingsView.openModes);
-  $("folder").addEventListener("click", pickFolder);
-  $("toggle-sidebar").addEventListener("click", () => document.body.classList.toggle("no-sidebar"));
-  $("composer").addEventListener("submit", send);
+  const clicks = {
+    "new-chat": newChat, "open-dashboard": showDashboard, strip: showDashboard, "add-project": addProject, folder: openProjects,
+    "open-settings": settingsView.openSettings, "engine-connect": settingsView.openSettings, model: settingsView.openModels, mode: settingsView.openModes,
+    "toggle-sidebar": () => document.body.classList.toggle("no-sidebar"),
+    stop: () => call("stop", { id: chat.currentId() }),
+  };
+  for (const [id, click] of Object.entries(clicks)) $(id).addEventListener("click", () => click());
+  $("composer").addEventListener("submit", submit);
   $("message").addEventListener("input", fitMessage);
   $("message").addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) send(event);
+    if (event.isComposing || suggest.onKey(event)) return;
+    if (event.key === "Enter" && !event.shiftKey) submit(event);
   });
-  $("stop").addEventListener("click", () => call("stop", { id: chat.currentId() }));
   document.addEventListener("click", onClick);
   const appWindow = window.__TAURI__.window.getCurrentWindow();
   document.querySelectorAll("[data-window]").forEach((b) => b.addEventListener("click", () => appWindow[b.dataset.window]()));
@@ -159,14 +173,22 @@ function connectControls() {
 async function start() {
   drawIcons();
   setupMenu();
-  chat.setup({ onChanged: refreshSessions });
+  setupInfo();
+  sidebar.setup({ newChat, newChatIn, openChat, useSettings: settingsView.use, isDashboard: dashboard.isOpen });
+  chat.setup({ onChanged: sidebar.refresh });
   settingsView.setup({ onSettings: drawSettings });
+  commands.setup({ newChat, addProject, showDashboard, send, work, settings: () => settings, refreshSessions: sidebar.refresh });
+  suggest.setup({
+    commands: commands.suggestions,
+    files: async (query) => ((await call("suggest", { id: chat.currentId(), query })) ?? []).map((path) => ({ title: folderName(path), detail: path, insert: path })),
+  });
   connectControls();
   await window.__TAURI__.event.listen("update", ({ payload }) => receive(payload));
   const boot = await call("boot");
   if (!boot) return;
-  sessions = boot.sessions;
+  sidebar.useSessions(boot.sessions);
   settingsView.use(boot.settings);
+  dashboard.setup({ model: () => settings.model, explain: showInfo });
   newChat();
 }
 

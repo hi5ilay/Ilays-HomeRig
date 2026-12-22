@@ -95,6 +95,11 @@ async function saveConnection(event) {
   await drawFound();
 }
 
+export async function openMcp() {
+  await openSettings();
+  $("add-mcp").click();
+}
+
 export function openModes() {
   openMenu($("mode"), ...Object.entries(MODES).map(([mode, [title, detail]]) => menuItem({
     title, detail, checked: settings.mode === mode,

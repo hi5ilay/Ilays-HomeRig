@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
+use crate::engine::{self, EngineStats};
 use crate::error::{Error, Result};
 use crate::reply::{error_text, Reply, ReplyBuilder, SseLines};
 use crate::types::{Message, Role, ToolSpec};
@@ -108,6 +109,22 @@ impl HttpProvider {
         let running = self.get(&format!("{root}/api/ps")).await.ok()?;
         let entry = running["models"].as_array()?.iter().find(|m| m["name"] == model)?;
         entry["context_length"].as_u64()
+    }
+
+    /// What the server reports about its work. `None` if it reports nothing
+    /// that HomeRig can read.
+    pub async fn engine_stats(&self) -> Result<Option<EngineStats>> {
+        let url = format!("{}/metrics", self.root());
+        let request = self.client.get(&url).header("Accept", "application/json").timeout(CONNECT_TIMEOUT);
+        match self.send(request, &url).await {
+            Ok(response) => {
+                let body = response.text().await.map_err(|e| Error::BadReply(e.without_url().to_string()))?;
+                Ok(engine::parse(&body))
+            }
+            Err(error @ Error::Server { status: 401 | 403, .. }) => Err(error),
+            Err(Error::Server { .. }) => Ok(None),
+            Err(other) => Err(other),
+        }
     }
 
     /// The model list of servers that switch between installed models over

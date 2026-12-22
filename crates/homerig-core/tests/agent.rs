@@ -225,3 +225,21 @@ async fn a_missing_folder_is_an_error_not_a_crash() {
     rig.session.workspace = Path::new("Z:/does/not/exist").into();
     assert!(rig.go(Mode::Ask).await.is_err());
 }
+
+#[tokio::test]
+async fn compacting_on_request_keeps_the_chat_but_sends_less() {
+    let mut steps: Vec<Step> = (0..6).map(|_| Step::Say("A long answer about the login page and what it does.")).collect();
+    steps.push(Step::Say("We worked on the login page."));
+    let mut rig = Rig::new(Decision::Once, steps);
+    let options = TurnOptions { model: "test".into(), mode: Mode::Ask, context_tokens: 32_768 };
+    let cancel = CancellationToken::new();
+    assert!(rig.agent.compact(&mut rig.session, &options, &cancel).await.unwrap_err().to_string().contains("too short"));
+    for _ in 0..6 {
+        rig.go(Mode::Ask).await.unwrap();
+    }
+    rig.agent.compact(&mut rig.session, &options, &cancel).await.unwrap();
+    assert_eq!(rig.session.messages.len(), 12, "the chat itself stays complete");
+    assert_eq!(rig.session.summary.as_deref(), Some("We worked on the login page."));
+    assert!(rig.session.summarized_upto > 0);
+    assert_eq!(rig.agent.store.load(&rig.session.id).unwrap(), rig.session);
+}

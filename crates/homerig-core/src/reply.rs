@@ -60,6 +60,7 @@ impl ReplyBuilder {
             self.reply.usage = Some(Usage {
                 prompt_tokens: usage["prompt_tokens"].as_u64().unwrap_or(0),
                 completion_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
+                cached_tokens: usage["prompt_tokens_details"]["cached_tokens"].as_u64(),
             });
         }
         let Some(choice) = chunk["choices"].get(0) else { return Ok(()) };

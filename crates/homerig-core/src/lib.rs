@@ -4,10 +4,13 @@
 
 pub mod agent;
 pub mod context;
+pub mod engine;
 pub mod error;
+pub mod hardware;
 pub mod instructions;
 pub mod mcp;
 pub mod permission;
+pub mod prompts;
 pub mod provider;
 pub mod reply;
 pub mod session;

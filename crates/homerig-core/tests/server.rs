@@ -40,6 +40,7 @@ fn answer(request: &str) -> (u16, String) {
     match path {
         "/api/models" => (200, json!({ "models": [{ "id": "one", "display_name": "Model One", "current": true }, { "id": "two", "current": false }] }).to_string()),
         "/api/models/load" => (200, "{}".into()),
+        "/metrics" => (200, json!({ "live": { "state": "idle" }, "engine": { "model": "one" } }).to_string()),
         "/health" => (200, json!({ "max_context": 32768 }).to_string()),
         "/v1/chat/completions" => {
             let first = json!({ "choices": [{ "delta": { "reasoning_content": "hm" } }] });
@@ -78,6 +79,15 @@ async fn lists_and_switches_models() {
     assert!(!requests.lock().unwrap().iter().any(|r| r.contains("/api/models/load")));
     server.ensure_loaded("two").await.unwrap();
     assert!(requests.lock().unwrap().last().unwrap().ends_with(r#"{"model":"two"}"#));
+}
+
+#[tokio::test]
+async fn reads_engine_stats_and_reports_a_missing_key() {
+    let (address, _) = start().await;
+    let stats = HttpProvider::new(&address, Some(KEY.into())).unwrap().engine_stats().await.unwrap().unwrap();
+    assert_eq!((stats.state.as_str(), stats.model.as_deref()), ("idle", Some("one")));
+    let error = HttpProvider::new(&address, None).unwrap().engine_stats().await.unwrap_err();
+    assert!(matches!(error, Error::Server { status: 401, .. }));
 }
 
 #[tokio::test]

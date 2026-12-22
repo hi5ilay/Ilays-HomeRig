@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde::Serialize;
@@ -37,7 +37,7 @@ pub enum Event {
     ToolStart { id: String, name: String, summary: String },
     ToolEnd { id: String, output: String, is_error: bool, path: Option<String>, diff: Option<String> },
     Plan { steps: Vec<PlanItem> },
-    Context { used: u64, limit: u64 },
+    Context { used: u64, limit: u64, tokens_per_second: Option<f64>, cached_tokens: Option<u64> },
     Notice { text: String },
 }
 
@@ -166,11 +166,16 @@ impl Agent {
         let messages = context::view(session, &turn.system);
         let request = ChatRequest { model: &turn.options.model, messages: &messages, tools: &turn.tools };
         let mut partial = Reply::default();
+        let mut first_token: Option<Instant> = None;
         let mut on_update = |reply: &Reply| {
+            if first_token.is_none() && !(reply.content.is_empty() && reply.reasoning.is_empty()) {
+                first_token = Some(Instant::now());
+            }
             partial.clone_from(reply);
             self.emit(turn, || Event::Reply { content: reply.content.clone(), reasoning: reply.reasoning.clone() });
         };
         let result = self.provider.chat(request, &mut on_update, turn.cancel).await;
+        let writing = first_token.map(|at| at.elapsed());
         let reply = match result {
             Ok(reply) => with_unique_ids(session, reply),
             Err(error) => {
@@ -191,7 +196,12 @@ impl Agent {
             session.usage = usage;
         }
         let used = reply.usage.map_or_else(|| estimate_tokens(&messages, &turn.tools), |u| u.prompt_tokens + u.completion_tokens);
-        self.emit(turn, || Event::Context { used, limit: turn.options.context_tokens });
+        self.emit(turn, || Event::Context {
+            used,
+            limit: turn.options.context_tokens,
+            tokens_per_second: reply.usage.zip(writing).and_then(|(usage, time)| speed(usage.completion_tokens, time)),
+            cached_tokens: reply.usage.and_then(|u| u.cached_tokens),
+        });
         self.save_turn(session, turn);
         Ok(reply)
     }
@@ -328,19 +338,37 @@ impl Agent {
         }
         let Some(upto) = context::next_summary(session) else { return Ok(()) };
         self.notice(turn, "The chat is getting long, so the older part is being summarized for the model.");
-        let transcript = context::transcript(session, upto, limit as usize * 3 / 2);
+        self.summarize(session, upto, turn.options, turn.cancel).await.map(|_| ())
+    }
+
+    /// Summarizes the older messages now, because the user asked for it.
+    pub async fn compact(&self, session: &mut Session, options: &TurnOptions, cancel: &CancellationToken) -> Result<()> {
+        let upto = context::next_summary(session).ok_or_else(|| Error::tool("This chat is still too short to summarize."))?;
+        let before = estimate_tokens(&context::view(session, ""), &[]);
+        if !self.summarize(session, upto, options, cancel).await? {
+            return Err(Error::tool("The model answered with an empty summary, so nothing was changed."));
+        }
+        self.save(session);
+        let after = estimate_tokens(&context::view(session, ""), &[]);
+        self.observer.event(Event::Notice { text: format!("Summarized the older messages: about {before} tokens became {after}. You still see the whole chat.") });
+        Ok(())
+    }
+
+    /// Returns whether there is a new summary.
+    async fn summarize(&self, session: &mut Session, upto: usize, options: &TurnOptions, cancel: &CancellationToken) -> Result<bool> {
+        let transcript = context::transcript(session, upto, options.context_tokens as usize * 3 / 2);
         let messages = [
             Message::system("You summarize a coding session so that the work can go on without the full text."),
             Message::user(format!("{transcript}\n\n---\nSummarize the above in at most 400 words. Keep: what the user asked for, in their words; decisions; files changed and how; what was tested; what is left to do.")),
         ];
-        let request = ChatRequest { model: &turn.options.model, messages: &messages, tools: &[] };
-        let reply = self.provider.chat(request, &mut |_| {}, turn.cancel).await?;
+        let request = ChatRequest { model: &options.model, messages: &messages, tools: &[] };
+        let reply = self.provider.chat(request, &mut |_| {}, cancel).await?;
         if reply.content.trim().is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         session.summary = Some(reply.content);
         session.summarized_upto = upto;
-        Ok(())
+        Ok(true)
     }
 
     fn emit(&self, turn: &Turn<'_>, event: impl FnOnce() -> Event) {
@@ -375,6 +403,11 @@ fn remember_file(session: &mut Session, turn: &mut Turn<'_>, call: &ToolCall) {
         turn.context.read_files.insert(shown.clone());
         session.read_files.insert(shown);
     }
+}
+
+/// Too few tokens, or no measurable time, say nothing about the speed.
+fn speed(tokens: u64, time: Duration) -> Option<f64> {
+    (tokens >= 8 && time.as_millis() >= 50).then(|| tokens as f64 / time.as_secs_f64())
 }
 
 /// Some servers number their calls from zero in every reply. Results are

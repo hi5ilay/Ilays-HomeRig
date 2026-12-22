@@ -51,6 +51,8 @@ pub struct Settings {
     pub mode: Mode,
     pub mcp_servers: Vec<McpServer>,
     pub last_folder: Option<PathBuf>,
+    /// The folders in the sidebar. `None` until the first start fills it.
+    pub projects: Option<Vec<PathBuf>>,
 }
 
 impl Settings {
@@ -66,6 +68,20 @@ impl Settings {
     pub fn save(&self, home: &Path) -> Result<()> {
         let text = serde_json::to_string_pretty(self).map_err(|e| Error::json("Could not save the settings", e))?;
         write_atomically(&home.join("settings.json"), &text)
+    }
+
+    /// Makes `folder` the current project and lists it.
+    pub fn with_project(self, folder: PathBuf) -> Self {
+        let projects = self.projects.unwrap_or_default();
+        let known = projects.contains(&folder);
+        let projects = projects.into_iter().chain((!known).then(|| folder.clone())).collect();
+        Self { projects: Some(projects), last_folder: Some(folder), ..self }
+    }
+
+    /// Takes `folder` off the list. The folder and its chats stay.
+    pub fn without_project(self, folder: &Path) -> Self {
+        let projects = self.projects.unwrap_or_default().into_iter().filter(|p| p != folder).collect();
+        Self { projects: Some(projects), last_folder: self.last_folder.filter(|f| f != folder), ..self }
     }
 
     pub fn connection(&self, id: &str) -> Option<&Connection> {
@@ -85,6 +101,15 @@ mod tests {
         let changed = Settings { model: Some(ModelChoice { connection_id: "a".into(), model: "m".into(), label: "M".into() }), ..settings };
         changed.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()).unwrap(), changed);
+    }
+
+    #[test]
+    fn projects_are_listed_once_and_can_be_removed() {
+        let (a, b) = (PathBuf::from("a"), PathBuf::from("b"));
+        let settings = Settings::default().with_project(a.clone()).with_project(b.clone()).with_project(a.clone());
+        assert_eq!((settings.projects.clone(), settings.last_folder.clone()), (Some(vec![a.clone(), b.clone()]), Some(a.clone())));
+        let settings = settings.without_project(&a);
+        assert_eq!((settings.projects, settings.last_folder), (Some(vec![b]), None));
     }
 
     #[test]

@@ -2,6 +2,8 @@
 
 mod commands;
 mod keys;
+mod monitor;
+mod projects;
 mod render;
 mod runner;
 mod state;
@@ -37,7 +39,16 @@ fn main() {
             commands::choose_model,
             commands::set_mode,
             commands::save_mcp_servers,
-            commands::pick_folder,
+            projects::pick_folder,
+            projects::use_project,
+            projects::remove_project,
+            projects::show_project,
+            projects::project,
+            projects::suggest,
+            monitor::hardware,
+            monitor::engine,
+            commands::compact,
+            commands::rename_session,
             commands::open_session,
             commands::delete_session,
             commands::send,

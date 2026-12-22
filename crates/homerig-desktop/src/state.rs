@@ -11,6 +11,8 @@ use homerig_core::settings::Settings;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+use crate::monitor::Monitor;
+
 pub struct Pending {
     pub request: ApprovalRequest,
     pub answer: oneshot::Sender<Decision>,
@@ -25,6 +27,7 @@ pub struct Running {
 pub struct AppState {
     pub home: PathBuf,
     pub store: SessionStore,
+    pub monitor: Monitor,
     settings: Mutex<Settings>,
     running: Mutex<HashMap<String, Running>>,
     /// Started the first time they are needed.
@@ -36,6 +39,7 @@ impl AppState {
         Self {
             store: SessionStore::new(&home),
             home,
+            monitor: Monitor::default(),
             settings: Mutex::new(settings),
             running: Mutex::default(),
             external: tokio::sync::Mutex::default(),

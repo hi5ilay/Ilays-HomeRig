@@ -8,9 +8,12 @@ const transcript = $("transcript");
 const timeline = new Timeline($("items"), () => showChanges(true));
 let current = { id: null, running: false };
 let onChanged = () => {};
+let lastContext = null;
 
 export const currentId = () => current.id;
 export const isRunning = () => current.running;
+export const folder = () => current.folder ?? null;
+export const context = () => lastContext;
 
 export function setup(options) {
   onChanged = options.onChanged;
@@ -22,7 +25,7 @@ export function setup(options) {
 export function startNew() {
   current = { id: null, running: false };
   $("title").textContent = "";
-  $("context").hidden = true;
+  drawContext(null);
   timeline.reset(true);
   drawPlan([]);
   drawApproval(null);
@@ -42,7 +45,7 @@ export async function open(id) {
 }
 
 function show(view) {
-  current = { id: view.info.id, running: view.running };
+  current = { id: view.info.id, running: view.running, folder: view.info.workspace };
   setEmpty(false);
   $("title").textContent = view.info.title;
   $("title").title = view.info.workspace;
@@ -50,7 +53,7 @@ function show(view) {
   drawPlan(view.running ? view.plan : []);
   drawApproval(view.approval);
   drawChanges(view.changes);
-  $("context").hidden = true;
+  drawContext(null);
   setRunning(view.running);
   transcript.scrollTop = transcript.scrollHeight;
 }
@@ -59,7 +62,7 @@ function show(view) {
 export async function begin(info, text) {
   const place = () => {
     setEmpty(false);
-    current = { ...current, id: info.id };
+    current = { ...current, id: info.id, folder: info.workspace };
     $("title").textContent ||= text.split("\n")[0].slice(0, 60);
     $("title").title = info.workspace;
     timeline.user(text);
@@ -69,6 +72,18 @@ export async function begin(info, text) {
   };
   if (current.id === null) await smoothly(place);
   else place();
+}
+
+/** The agent works without a new message, for example on a summary. */
+export function beginWork() {
+  timeline.endTurn();
+  setRunning(true);
+  transcript.scrollTop = transcript.scrollHeight;
+}
+
+export function reviewChanges() {
+  if ($("toggle-changes").hidden) toast("The agent has not changed any files in this chat.");
+  else showChanges(true);
 }
 
 export function update({ sessionId, update: change }) {
@@ -97,13 +112,18 @@ function applyEvent(event) {
       return timeline.finishTool(event);
     case "plan": return drawPlan(event.steps);
     case "notice": return timeline.add(notice(event.text));
-    case "context":
-      $("context").hidden = false;
-      $("context").textContent = `${Math.round((event.used / event.limit) * 100)}% context`;
-      $("context").title = `${event.used.toLocaleString()} of ${event.limit.toLocaleString()} tokens used`;
-      return undefined;
+    case "context": return drawContext(event);
     default: return undefined;
   }
+}
+
+function drawContext(event) {
+  lastContext = event;
+  $("context").hidden = !event;
+  if (!event) return;
+  const speed = event.tokensPerSecond ? `${event.tokensPerSecond.toFixed(1)} tok/s, ` : "";
+  $("context").textContent = `${speed}${Math.round((event.used / event.limit) * 100)}% context`;
+  $("context").title = `${event.used.toLocaleString()} of ${event.limit.toLocaleString()} tokens used`;
 }
 
 async function finish(error) {
@@ -163,7 +183,7 @@ function showChanges(visible) {
   $("toggle-changes").setAttribute("aria-expanded", String(visible));
 }
 
-async function undo() {
+export async function undo() {
   const view = await call("undo", { id: current.id });
   if (!view) return;
   timeline.draw(view.items, false);

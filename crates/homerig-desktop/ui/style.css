@@ -4,6 +4,7 @@
   --bg: light-dark(#ffffff, #181818);
   --side: light-dark(#f7f7f7, #121212);
   --raised: light-dark(#ffffff, #212121);
+  --tile: light-dark(#f6f6f6, #202020);
   --line: light-dark(#00000014, #ffffff14);
   --hover: light-dark(#0000000d, #ffffff0f);
   --active: light-dark(#00000014, #ffffff1a);
@@ -47,14 +48,24 @@ button:active:not(:disabled) { scale: .97; }
 body.no-sidebar .sidebar { width: 0; padding-inline: 0; opacity: 0; visibility: hidden; }
 .brand { flex: none; height: 46px; display: flex; align-items: center; padding: 0 10px; font-weight: 600; white-space: nowrap; }
 .row-button { flex: none; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; white-space: nowrap; text-align: left; }
-.row-button:hover, .session:hover { background: var(--hover); }
+.row-button:hover, .session:hover, .project-head:hover { background: var(--hover); }
+.row-button.current { background: var(--active); }
 .row-button svg { color: var(--muted); }
-#sessions { flex: 1; overflow-y: auto; margin: 14px 0 8px; }
-.group { padding: 0 10px 5px; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session ~ .group { margin-top: 18px; }
+.side-head { flex: none; display: flex; align-items: center; justify-content: space-between; margin-top: 16px; padding-left: 10px; font-size: 12px; color: var(--muted); }
+#sessions { flex: 1; overflow-y: auto; margin: 2px 0 8px; }
+.project + .project { margin-top: 6px; }
+.project-head { display: flex; align-items: center; height: 32px; border-radius: 8px; transition: background .15s; }
+.project-head .open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 100%; padding: 0 0 0 10px; color: var(--muted); }
+.project-head .open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project.chosen .open, .project-head:hover .open { color: var(--text); }
+.project-head .icon-button { width: 26px; height: 26px; opacity: 0; }
+.project-head:hover .icon-button, .project-head:focus-within .icon-button { opacity: 1; }
+.project-head .icon-button:last-child { margin-right: 3px; }
+.none { padding: 5px 10px 5px 36px; color: var(--muted); font-size: 12.5px; }
+#sessions > .none { padding-left: 10px; }
 .session { display: flex; align-items: center; height: 32px; border-radius: 8px; transition: background .15s; }
 .session.current { background: var(--active); }
-.session .open { flex: 1; min-width: 0; height: 100%; padding: 0 0 0 10px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session .open { flex: 1; min-width: 0; height: 100%; padding: 0 0 0 36px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session .age { padding: 0 10px; font-size: 12px; color: var(--muted); }
 .session .delete { display: none; height: 100%; padding: 0 9px; color: var(--muted); font-size: 12px; }
 .session .delete:hover { color: var(--del); }
@@ -80,7 +91,7 @@ main.empty { justify-content: center; padding-bottom: 11vh; }
 main.empty #transcript { display: none; }
 main.empty #headline { display: block; }
 
-.dock { flex: none; padding: 0 28px 20px; }
+.dock { position: relative; flex: none; padding: 0 28px 20px; }
 #composer { padding: 14px 10px 10px 16px; background: var(--raised); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow); container-type: inline-size; view-transition-name: composer; transition: border-color .15s; }
 #composer:focus-within { border-color: var(--active); }
 #message { display: block; width: 100%; min-height: 24px; max-height: 240px; padding: 0 6px 0 0; margin-bottom: 12px; border: 0; outline: 0; background: none; resize: none; font-size: 14.5px; line-height: 1.6; }
@@ -93,7 +104,8 @@ main.empty #message { min-height: 48px; }
 .round { flex: none; display: grid; place-items: center; width: 32px; height: 32px; margin-left: 6px; border-radius: 50%; background: var(--solid); color: var(--on-solid); }
 .round:hover:not(:disabled) { opacity: .86; }
 .round:disabled { background: var(--active); color: var(--muted); cursor: default; }
-#hint { margin-top: 14px; text-align: center; color: var(--muted); }
+#hint { display: none; justify-content: center; margin-top: 14px; color: var(--muted); }
+main.empty #hint { display: flex; }
 
 ::view-transition-group(composer) { animation-duration: .42s; animation-timing-function: var(--ease); }
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .2s; }
