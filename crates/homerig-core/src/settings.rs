@@ -38,6 +38,9 @@ pub struct McpServer {
 pub struct ModelChoice {
     pub connection_id: String,
     pub model: String,
+    /// The readable name, as the server gave it.
+    #[serde(default)]
+    pub label: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,7 +82,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = Settings::load(dir.path()).unwrap();
         assert_eq!(settings.model, None);
-        let changed = Settings { model: Some(ModelChoice { connection_id: "a".into(), model: "m".into() }), ..settings };
+        let changed = Settings { model: Some(ModelChoice { connection_id: "a".into(), model: "m".into(), label: "M".into() }), ..settings };
         changed.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()).unwrap(), changed);
     }

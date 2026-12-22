@@ -1,7 +1,8 @@
 // Starts the window and connects its parts.
 
 import * as chat from "./chat.js";
-import { $, button, call, el, folderName, toast } from "./dom.js";
+import { $, button, call, drawIcons, el, folderName, icon, toast } from "./dom.js";
+import { setupMenu } from "./menu.js";
 import * as settingsView from "./settings.js";
 
 let settings = null;
@@ -10,35 +11,44 @@ const working = new Set();
 /** Updates that arrive before the window knows which chat they belong to. */
 let held = null;
 
+function age(time) {
+  const minutes = Math.floor((Date.now() - time) / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  return minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
+}
+
 function drawSessions() {
   const groups = Map.groupBy(sessions, (session) => session.workspace);
-  const nodes = [...groups].flatMap(([folder, list]) => [
+  $("sessions").replaceChildren(...[...groups].flatMap(([folder, list]) => [
     el("div", { class: "group", text: folderName(folder), title: folder }),
     ...list.map(drawSession),
-  ]);
-  $("sessions").replaceChildren(...nodes);
+  ]));
 }
 
 function drawSession(session) {
-  const classes = ["session", session.id === chat.currentId() && "current", working.has(session.id) && "running"];
+  const isRunning = working.has(session.id);
+  const classes = ["session", session.id === chat.currentId() && "current", isRunning && "running"];
+  const remove = button("", (event) => deleteChat(event.currentTarget, session.id), { class: "delete", "aria-label": `Delete ${session.title}` });
+  remove.append(icon("close"));
   return el("div", { class: classes.filter(Boolean).join(" ") },
     button(session.title, () => openChat(session.id), { class: "open", title: session.title }),
-    button("Delete", (event) => deleteChat(event.currentTarget, session.id), { class: "delete", "aria-label": `Delete ${session.title}` }));
+    el("span", { class: "age", text: isRunning ? "" : age(session.updatedMs) }), !isRunning && remove);
 }
 
 async function openChat(id) {
   await chat.open(id);
+  fitMessage();
   drawSessions();
 }
 
 /** The first click asks, the second one deletes. */
 async function deleteChat(target, id) {
-  if (target.textContent !== "Sure?") {
-    target.textContent = "Sure?";
+  if (target.textContent !== "Delete?") {
+    target.textContent = "Delete?";
     return;
   }
-  if ((await call("delete_session", { id })) === undefined) return refreshSessions();
-  if (id === chat.currentId()) chat.startNew();
+  if ((await call("delete_session", { id })) !== undefined && id === chat.currentId()) chat.startNew();
   await refreshSessions();
 }
 
@@ -49,29 +59,20 @@ async function refreshSessions() {
 
 function drawSettings(next) {
   settings = next;
-  const folder = settings.lastFolder;
-  $("folder").textContent = folder ? folderName(folder) : "Pick a folder";
-  $("folder").title = folder ?? "";
-  $("folder").classList.toggle("missing", !folder);
-  $("model").textContent = settings.model?.model ?? "Pick a model";
-  $("model").title = settings.model?.model ?? "";
-  $("model").classList.toggle("missing", !settings.model);
-  $("mode").value = settings.mode;
-  $("mode").classList.toggle("full", settings.mode === "full");
-  chat.drawWelcome();
+  const { lastFolder: folder, model, mode, connections } = settings;
+  setControl("folder", folder ? folderName(folder) : "Choose folder", folder);
+  setControl("model", model ? model.label || model.model : "Choose model", model);
+  $("mode").querySelector("span").textContent = settingsView.modeName(mode);
+  $("hint").hidden = connections.length > 0;
+  if (connections.length === 0) {
+    $("hint").replaceChildren(button("Connect a model server to start", settingsView.openSettings, { class: "text-button wanted", style: "margin: auto" }));
+  }
 }
 
-function welcome() {
-  if (!settings) return null;
-  const steps = [
-    settings.connections.length === 0 && button("Connect a model server", settingsView.openSettings, { class: "primary" }),
-    settings.connections.length > 0 && !settings.model && button("Pick a model", settingsView.openModels, { class: "primary" }),
-    !settings.lastFolder && button("Pick a project folder", pickFolder),
-  ].filter(Boolean);
-  return el("div", { class: "welcome" },
-    el("h2", { text: steps.length ? "Let's set up your rig" : "What are we building?" }),
-    el("p", { class: "muted", text: steps.length ? "HomeRig works with the models on your own computer." : `Working in ${settings.lastFolder}` }),
-    el("div", { class: "row" }, ...steps));
+function setControl(id, text, isSet) {
+  $(id).querySelector("span").textContent = text;
+  $(id).title = text;
+  $(id).classList.toggle("wanted", !isSet);
 }
 
 async function pickFolder() {
@@ -91,17 +92,15 @@ function newChat() {
 async function send(event) {
   event?.preventDefault();
   const message = $("message").value.trim();
-  if (!message || chat.isRunning() || $("send").disabled) return;
+  if (!message || chat.isRunning() || held) return;
   if (!settings.model) return settingsView.openModels();
-  $("send").disabled = true;
   held = [];
   const info = await call("send", { id: chat.currentId(), message });
-  $("send").disabled = false;
   if (info) {
     $("message").value = "";
-    fitMessage();
     working.add(info.id);
-    chat.begin(info, message);
+    await chat.begin(info, message);
+    fitMessage();
   }
   const waiting = held;
   held = null;
@@ -117,10 +116,7 @@ function fitMessage() {
   const box = $("message");
   box.style.height = "auto";
   box.style.height = `${box.scrollHeight}px`;
-}
-
-function onKey(event) {
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) send(event);
+  $("send").disabled = !box.value.trim();
 }
 
 async function onClick(event) {
@@ -142,21 +138,30 @@ function receive(payload) {
   return chat.update(payload);
 }
 
-async function start() {
-  chat.setup({ welcome, onChanged: refreshSessions });
-  settingsView.setup({ onSettings: drawSettings });
+function connectControls() {
   $("new-chat").addEventListener("click", newChat);
   $("open-settings").addEventListener("click", settingsView.openSettings);
   $("model").addEventListener("click", settingsView.openModels);
+  $("mode").addEventListener("click", settingsView.openModes);
   $("folder").addEventListener("click", pickFolder);
-  $("mode").addEventListener("change", async (event) => {
-    if (!settingsView.use(await call("set_mode", { mode: event.target.value }))) event.target.value = settings.mode;
-  });
+  $("toggle-sidebar").addEventListener("click", () => document.body.classList.toggle("no-sidebar"));
   $("composer").addEventListener("submit", send);
-  $("message").addEventListener("keydown", onKey);
   $("message").addEventListener("input", fitMessage);
+  $("message").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) send(event);
+  });
   $("stop").addEventListener("click", () => call("stop", { id: chat.currentId() }));
   document.addEventListener("click", onClick);
+  const appWindow = window.__TAURI__.window.getCurrentWindow();
+  document.querySelectorAll("[data-window]").forEach((b) => b.addEventListener("click", () => appWindow[b.dataset.window]()));
+}
+
+async function start() {
+  drawIcons();
+  setupMenu();
+  chat.setup({ onChanged: refreshSessions });
+  settingsView.setup({ onSettings: drawSettings });
+  connectControls();
   await window.__TAURI__.event.listen("update", ({ payload }) => receive(payload));
   const boot = await call("boot");
   if (!boot) return;

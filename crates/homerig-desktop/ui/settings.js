@@ -1,16 +1,27 @@
-// Model servers, the model picker and MCP servers.
+// Model servers, the menus for model and mode, and MCP servers.
 
 import { $, button, call, el } from "./dom.js";
+import { menuItem, openMenu, redraw } from "./menu.js";
+
+const MODES = {
+  plan: ["Plan only", "Looks around, changes nothing"],
+  ask: ["Ask first", "Asks before each edit and command"],
+  autoEdit: ["Edit freely", "Edits on its own, asks for commands"],
+  full: ["Full access", "Asks only when something looks risky"],
+};
 
 let settings = null;
 let onSettings = () => {};
 let editing = null;
 
+export const modeName = (mode) => MODES[mode][0];
+
 export function setup(options) {
   onSettings = options.onSettings;
-  document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => b.closest("dialog").close()));
+  $("settings").querySelector("[data-close]").addEventListener("click", () => $("settings").close());
+  document.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", closeForms));
   $("add-connection").addEventListener("click", () => edit({ id: "", name: "", baseUrl: "", contextTokens: null }));
-  $("cancel-connection").addEventListener("click", closeForm);
+  $("add-mcp").addEventListener("click", () => { closeForms(); $("mcp-form").hidden = false; $("mcp-form").elements.name.focus(); });
   $("connection-form").addEventListener("submit", saveConnection);
   $("mcp-form").addEventListener("submit", addMcpServer);
 }
@@ -25,47 +36,49 @@ export function use(next) {
 }
 
 export async function openSettings() {
-  closeForm();
-  $("settings").showModal();
+  closeForms();
+  if (!$("settings").open) $("settings").showModal();
   await drawFound();
 }
 
+const entry = (title, detail, ...actions) => el("div", { class: "entry" }, el("div", { text: title }, el("small", { text: detail })), ...actions);
+
 function drawConnections() {
-  const entries = settings.connections.map((connection) => el("div", { class: "entry" },
-    el("div", {}, el("div", { text: connection.name }), el("div", { class: "muted small", text: connection.baseUrl })),
+  $("connections").replaceChildren(...settings.connections.map((connection) => entry(connection.name, connection.baseUrl,
     button("Edit", () => edit(connection)),
-    button("Remove", async () => use(await call("delete_connection", { id: connection.id })))));
-  $("connections").replaceChildren(...entries);
+    button("Remove", async () => use(await call("delete_connection", { id: connection.id }))))));
 }
+
+const plainAddress = (url) => url.replace("localhost", "127.0.0.1").replace(/\/+$/, "").replace(/\/v1$/, "");
 
 async function drawFound() {
   const found = (await call("detect_servers")) ?? [];
-  const known = new Set(settings.connections.map((c) => c.baseUrl.replace("localhost", "127.0.0.1").replace(/\/+$/, "").replace(/\/v1$/, "")));
-  const fresh = found.filter((server) => !known.has(server.baseUrl.replace(/\/v1$/, "")));
-  $("found").replaceChildren(...fresh.map((server) => el("div", { class: "entry" },
-    el("div", {}, el("div", { text: `Found: ${server.name}` }),
-      el("div", { class: "muted small", text: server.needsKey ? `${server.baseUrl}, needs an API key` : server.baseUrl })),
-    button("Add", () => edit({ id: "", name: server.name, baseUrl: server.baseUrl, contextTokens: null }, server.needsKey)))));
+  const known = new Set(settings.connections.map((c) => plainAddress(c.baseUrl)));
+  const fresh = found.filter((server) => !known.has(plainAddress(server.baseUrl)));
+  $("found").replaceChildren(...fresh.map((server) => entry(`${server.name}, found on this PC`,
+    server.needsKey ? `${server.baseUrl}, needs an API key` : server.baseUrl,
+    button("Connect", () => edit({ id: "", name: server.name, baseUrl: server.baseUrl, contextTokens: null }, server.needsKey)))));
 }
 
 function edit(connection, needsKey = false) {
+  closeForms();
   const form = $("connection-form");
+  const fields = form.elements;
   editing = connection;
-  form.baseUrl.value = connection.baseUrl;
-  form.contextTokens.value = connection.contextTokens ?? "";
-  form.key.value = "";
-  form.key.placeholder = connection.id ? "Unchanged" : "";
-  form.elements.name.value = connection.name;
+  fields.name.value = connection.name;
+  fields.baseUrl.value = connection.baseUrl;
+  fields.contextTokens.value = connection.contextTokens ?? "";
+  fields.key.placeholder = connection.id ? "Unchanged" : "";
   form.hidden = false;
-  $("add-connection").hidden = true;
-  (needsKey ? form.key : form.elements.name).focus();
+  (needsKey ? fields.key : fields.name).focus();
 }
 
-function closeForm() {
+function closeForms() {
   editing = null;
-  $("connection-form").reset();
-  $("connection-form").hidden = true;
-  $("add-connection").hidden = false;
+  for (const form of [$("connection-form"), $("mcp-form")]) {
+    form.reset();
+    form.hidden = true;
+  }
 }
 
 async function saveConnection(event) {
@@ -77,48 +90,52 @@ async function saveConnection(event) {
     baseUrl: fields.baseUrl.value,
     contextTokens: Number(fields.contextTokens.value) || null,
   };
-  const key = fields.key.value || null;
-  if (!use(await call("save_connection", { connection, key }))) return;
-  closeForm();
+  if (!use(await call("save_connection", { connection, key: fields.key.value || null }))) return;
+  closeForms();
   await drawFound();
+}
+
+export function openModes() {
+  openMenu($("mode"), ...Object.entries(MODES).map(([mode, [title, detail]]) => menuItem({
+    title, detail, checked: settings.mode === mode,
+    click: async () => use(await call("set_mode", { mode })),
+  })));
 }
 
 export async function openModels() {
   if (settings.connections.length === 0) return openSettings();
-  $("models").showModal();
-  const sections = settings.connections.map((connection) => {
-    const list = el("div", {}, el("p", { class: "muted", text: "Looking for models" }));
-    loadModels(connection, list);
-    return el("section", {}, el("h3", { text: connection.name }), list);
-  });
-  $("model-list").replaceChildren(...sections);
+  const lists = new Map(settings.connections.map((c) => [c, [el("p", { text: "Looking for models" })]]));
+  const content = () => [
+    ...[...lists].flatMap(([connection, list]) => [el("div", { class: "label", text: connection.name }), ...list]),
+    el("hr"),
+    menuItem({ title: "Manage servers", click: openSettings }),
+  ];
+  openMenu($("model"), ...content());
+  return Promise.all(settings.connections.map(async (connection) => {
+    lists.set(connection, await modelItems(connection));
+    redraw($("model"), ...content());
+  }));
 }
 
-async function loadModels(connection, list) {
+async function modelItems(connection) {
   let models;
   try {
     models = await window.__TAURI__.core.invoke("list_models", { connectionId: connection.id });
   } catch (problem) {
-    const change = button("Change this server", () => { $("models").close(); openSettings(); edit(connection, true); });
-    list.replaceChildren(el("p", { class: "problem", text: problem }), change);
-    return;
+    const change = async () => { await openSettings(); edit(connection, true); };
+    return [el("p", { class: "problem", text: problem }), menuItem({ title: "Change this server", click: change })];
   }
-  const isChosen = (id) => settings.model?.connectionId === connection.id && settings.model.model === id;
-  const entries = models.map((model) => el("button", {
-    type: "button", class: "model", "aria-pressed": String(isChosen(model.id)),
-    on: { click: () => choose(connection, model) },
-  }, el("span", { text: model.label }), model.loaded && el("span", { class: "muted small", text: "Loaded" })));
-  list.replaceChildren(...(entries.length ? entries : [el("p", { class: "muted", text: "This server has no models." })]));
-}
-
-async function choose(connection, model) {
-  const choice = { connectionId: connection.id, model: model.id };
-  if (use(await call("choose_model", { choice }))) $("models").close();
+  if (models.length === 0) return [el("p", { text: "This server has no models." })];
+  return models.map((model) => menuItem({
+    title: model.label,
+    detail: model.loaded ? "Loaded" : null,
+    checked: settings.model?.connectionId === connection.id && settings.model.model === model.id,
+    click: async () => use(await call("choose_model", { choice: { connectionId: connection.id, model: model.id, label: model.label } })),
+  }));
 }
 
 function drawMcpServers() {
-  $("mcp-list").replaceChildren(...settings.mcpServers.map((server) => el("div", { class: "entry" },
-    el("div", {}, el("div", { text: server.name }), el("div", { class: "muted small", text: [server.command, ...server.args].join(" ") })),
+  $("mcp-list").replaceChildren(...settings.mcpServers.map((server) => entry(server.name, [server.command, ...server.args].join(" "),
     button("Remove", () => saveMcp(settings.mcpServers.filter((s) => s !== server))))));
 }
 
@@ -126,9 +143,9 @@ const saveMcp = async (servers) => use(await call("save_mcp_servers", { servers 
 
 async function addMcpServer(event) {
   event.preventDefault();
-  const form = event.target;
-  const fields = form.elements;
+  const fields = event.target.elements;
   const args = fields.args.value.split("\n").map((line) => line.trim()).filter(Boolean);
   const server = { name: fields.name.value.trim(), command: fields.command.value.trim(), args, env: {} };
-  if (await saveMcp([...settings.mcpServers, server])) form.reset();
+  if (await saveMcp([...settings.mcpServers, server])) closeForms();
 }
+

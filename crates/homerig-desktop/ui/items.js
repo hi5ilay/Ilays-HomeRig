@@ -1,86 +1,143 @@
 // The pieces a chat is made of.
 
-import { button, el } from "./dom.js";
+import { button, el, icon } from "./dom.js";
 
-const VERBS = {
-  read_file: "Read", list_dir: "List", find_files: "Find files", search_text: "Search",
-  edit_file: "Edit", write_file: "Write", run_command: "Run", update_plan: "Plan",
-  explore: "Explore", use_skill: "Skill",
+// What each tool is called while it runs, when it is done, and in a count.
+const TOOLS = {
+  read_file: ["Reading", "Read", "file", "file"],
+  list_dir: ["Looking at", "Looked at", "folder", "folder"],
+  find_files: ["Finding", "Found", "search", "search"],
+  search_text: ["Searching for", "Searched for", "search", "search"],
+  edit_file: ["Editing", "Edited", "pencil", "edit"],
+  write_file: ["Writing", "Wrote", "pencil", "edit"],
+  run_command: ["Running", "Ran", "terminal", "command"],
+  update_plan: ["Planning", "Updated the plan", "check", null],
+  explore: ["Exploring", "Explored", "search", "search"],
+  use_skill: ["Loading skill", "Used skill", "spark", null],
 };
+const COUNTS = [["edit", "edited", "file"], ["file", "read", "file"], ["folder", "looked in", "folder"], ["search", "ran", "search"], ["command", "ran", "command"], ["other", "used", "other tool"]];
 const QUESTIONS = {
   edit: "Allow this edit?", command: "Run this command?",
   secret: "Let the model read this file?", external: "Use this tool?",
 };
 
-export function userItem(text) {
-  return el("div", { class: "user", text });
-}
+const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : noun.endsWith("ch") ? "es" : "s"}`;
+const toolName = (name) => name.replace(/^mcp__/, "").replaceAll("__", ": ");
+const describe = (name) => TOOLS[name] ?? [`Using ${toolName(name)}`, `Used ${toolName(name)}`, "spark", "other"];
 
-export function replyItem({ html, reasoning }) {
-  const node = el("div", { class: "reply" });
-  fillReply(node, { html, reasoning });
-  return node;
-}
+export const userItem = (text) => el("div", { class: "user", text });
+export const failure = (text) => el("div", { class: "failure", role: "alert", text });
+export const notice = (text) => el("div", { class: "notice", text });
 
-export function fillReply(node, { html, reasoning }) {
-  const wasOpen = node.querySelector(".thought")?.open ?? false;
-  const thought = reasoning.trim() && el("details", { class: "thought", open: wasOpen },
-    el("summary", { text: html ? "Thoughts" : "Thinking" }), el("pre", { text: reasoning.trim() }));
-  node.replaceChildren(...[thought, el("div", { class: "body", html })].filter(Boolean));
+/** Reads a unified diff into rows with their line numbers. */
+function diffRows(diff) {
+  let [before, after] = [0, 0];
+  return diff.trimEnd().split("\n").flatMap((line) => {
+    const start = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+    if (start) {
+      const isFirst = before === 0 && after === 0;
+      [before, after] = [Number(start[1]), Number(start[2])];
+      return isFirst ? [] : [{ kind: "gap" }];
+    }
+    if (line.startsWith("\\")) return [];
+    if (line[0] === "+") return [{ kind: "add", number: after++, text: line.slice(1) }];
+    if (line[0] === "-") return [{ kind: "del", number: before++, text: line.slice(1) }];
+    before++;
+    return [{ kind: "same", number: after++, text: line.slice(1) }];
+  });
 }
 
 export function diffView(diff) {
-  const kinds = { "+": "add", "-": "del", "@": "hunk" };
-  return el("div", { class: "diff" }, ...diff.trimEnd().split("\n").map((line) => el("div", { class: kinds[line[0]] ?? "", text: line })));
+  const names = { add: "Added", del: "Removed" };
+  return el("div", { class: "diff" }, ...diffRows(diff).map(({ kind, number, text }) => (kind === "gap"
+    ? el("div", { class: "gap" })
+    : el("div", { class: kind, title: names[kind] }, el("b", { text: number }), el("span", { text })))));
 }
 
-export function toolItem(tool) {
-  const node = el("details", { class: "tool", data: { call: tool.id } },
-    el("summary", {},
-      el("span", { class: "verb", text: VERBS[tool.name] ?? tool.name.replace(/^mcp__/, "").replaceAll("__", ": ") }),
-      el("span", { class: "what", text: tool.summary, title: tool.summary }),
-      el("span", { class: "state" })));
-  if (tool.output == null) {
-    node.classList.add("running");
-    node.querySelector(".state").textContent = "Working";
-  } else {
-    finishTool(node, tool);
+export function counts(diffs) {
+  const rows = diffs.flatMap(diffRows);
+  const count = (kind) => rows.filter((row) => row.kind === kind).length;
+  const [added, removed] = [count("add"), count("del")];
+  return el("span", { class: "count" }, added > 0 && el("span", { class: "plus", text: `+${added}` }), removed > 0 && el("span", { class: "minus", text: `−${removed}` }));
+}
+
+/** A quiet line that stands for everything the agent did between messages. */
+export class Steps {
+  constructor() {
+    this.kinds = [];
+    this.label = el("span");
+    this.list = el("div", { class: "list" });
+    this.node = el("details", { class: "steps" }, el("summary", {}, this.label, icon("chevron")), this.list);
   }
-  return node;
+
+  think() {
+    const body = el("pre", { class: "thought" });
+    this.list.append(el("details", { class: "step" }, el("summary", {}, icon("spark"), el("span", { text: "Thought" })), body));
+    this.show("Thinking");
+    return body;
+  }
+
+  start({ id, name, summary }) {
+    const [doing, done, picture, kind] = describe(name);
+    if (kind) this.kinds.push(kind);
+    const what = name === "update_plan" || !summary ? null : el("code", { text: ` ${summary}` });
+    const text = el("span", { text: done, title: summary }, what);
+    this.list.append(el("details", { class: "step", data: { call: id } }, el("summary", {}, icon(picture), text)));
+    this.show(summary && name !== "update_plan" ? `${doing} ${summary}` : doing);
+  }
+
+  finish({ id, output, isError, diff }) {
+    const step = this.list.querySelector(`[data-call="${CSS.escape(id)}"]`);
+    if (!step) return;
+    step.classList.toggle("failed", isError);
+    step.querySelectorAll(":scope > pre, :scope > .diff").forEach((old) => old.remove());
+    step.append(diff ? diffView(diff) : el("pre", { text: output }));
+  }
+
+  show(text) {
+    this.label.textContent = text;
+    this.node.classList.add("live");
+  }
+
+  settle() {
+    this.node.classList.remove("live");
+    const parts = COUNTS.map(([kind, verb, noun]) => [this.kinds.filter((k) => k === kind).length, verb, noun]).filter(([count]) => count > 0);
+    const text = parts.map(([count, verb, noun]) => `${verb} ${plural(count, noun)}`).join(", ");
+    this.label.textContent = text ? text[0].toUpperCase() + text.slice(1) : this.list.querySelector(".thought") ? "Thought it through" : "Made a plan";
+  }
 }
 
-export function finishTool(node, { output, isError, diff }) {
-  node.classList.remove("running");
-  node.classList.toggle("failed", isError);
-  node.querySelector(".state").textContent = isError ? "Failed" : "Done";
-  node.querySelectorAll("pre, .diff").forEach((old) => old.remove());
-  node.append(diff ? diffView(diff) : el("pre", { text: output }));
+export function editedCard(files, review) {
+  return el("button", { type: "button", class: "edited", on: { click: review } },
+    el("span", { text: `${plural(files.size, "file")} changed` }),
+    el("span", { class: "names", text: [...files.keys()].join(", ") }),
+    counts([...files.values()].flat()));
 }
 
-export function approvalItem(request, decide) {
+export function approvalView(request, decide) {
   const answers = [
-    button("Allow", () => answer("once"), { class: "primary" }),
-    !request.warning && button(request.kind === "edit" ? "Allow all edits in this chat" : "Always allow in this chat", () => answer("chat")),
     button("Don't allow", () => answer("no")),
+    !request.warning && button(request.kind === "edit" ? "Allow all edits in this chat" : "Always allow in this chat", () => answer("chat")),
+    button("Allow", () => answer("once"), { class: "solid" }),
   ].filter(Boolean);
   const answer = (decision) => {
     answers.forEach((b) => { b.disabled = true; });
     decide(request.callId, decision);
   };
-  return el("div", { class: "approval", role: "group", "aria-label": QUESTIONS[request.kind], data: { approval: request.callId } },
-    el("div", { class: "ask", text: QUESTIONS[request.kind] }),
+  const isEdit = request.kind === "edit";
+  return [
+    el("div", { class: "ask", text: isEdit ? `Allow this edit to ${request.subject}?` : QUESTIONS[request.kind] }),
     request.warning && el("div", { class: "warning", text: request.warning }),
-    el("pre", { text: request.subject }),
-    request.detail && (request.kind === "edit" ? diffView(request.detail) : el("pre", { text: request.detail })),
-    el("div", { class: "answers" }, ...answers));
+    !isEdit && el("pre", { text: request.subject }),
+    request.detail && (isEdit ? diffView(request.detail) : el("pre", { text: request.detail })),
+    el("div", { class: "answers" }, ...answers),
+  ].filter(Boolean);
 }
 
 export function planView(steps) {
-  const marks = { done: "✓", in_progress: "›", pending: "·" };
-  return steps.map(({ step, status }) => el("div", {}, el("span", { class: `mark ${status}`, text: marks[status] }), el("span", { class: status, text: step })));
+  return steps.map(({ step, status }) => el("div", { class: status }, el("i", {}, status === "done" && icon("check")), el("span", { text: step })));
 }
 
 export function fileDiff({ path, diff }) {
-  return el("details", { class: "tool", open: true },
-    el("summary", {}, el("span", { class: "what", text: path, title: path })), diffView(diff));
+  return el("details", { class: "file", open: true }, el("summary", {}, icon("file"), el("span", { text: path, title: path }), counts([diff])), diffView(diff));
 }

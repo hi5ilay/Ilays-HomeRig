@@ -7,7 +7,7 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "title": "Ilay's HomeRig", "width": 1240, "height": 820, "minWidth": 760, "minHeight": 520 }
+      { "title": "Ilay's HomeRig", "width": 1240, "height": 820, "minWidth": 720, "minHeight": 520, "decorations": false, "shadow": true }
     ],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
