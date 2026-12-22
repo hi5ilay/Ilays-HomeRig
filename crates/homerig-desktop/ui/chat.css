@@ -116,3 +116,11 @@ details > summary::-webkit-details-marker { display: none; }
 
 .answer-tools { display: flex; gap: 2px; margin: 2px 0 0 -7px; }
 .answer-tools .icon-button { width: 28px; height: 28px; }
+
+#voice { display: flex; align-items: center; gap: 6px; padding: 0 0 10px; }
+#voice[hidden] { display: none; }
+#voice i { width: 8px; height: 8px; margin: 0 7px 0 4px; border-radius: 50%; background: var(--del); scale: calc(1 + var(--level, 0)); transition: scale .1s; }
+#voice[data-phase=writing] i { background: var(--muted); animation: breathe 1s infinite alternate; }
+#voice span { flex: 1; color: var(--muted); font-variant-numeric: tabular-nums; }
+#voice button { height: 28px; padding: 0 12px; }
+@keyframes breathe { to { opacity: .25; } }

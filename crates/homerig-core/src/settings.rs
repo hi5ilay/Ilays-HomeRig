@@ -75,6 +75,15 @@ impl Default for WebSettings {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VoiceSettings {
+    /// The Whisper model the user picked.
+    pub model: Option<String>,
+    /// Otherwise it always listens for English.
+    pub detect_language: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HookEvent {
@@ -116,6 +125,7 @@ pub struct Settings {
     pub polystrata_folder: Option<PathBuf>,
     pub mcp_servers: Vec<McpServer>,
     pub web: WebSettings,
+    pub voice: VoiceSettings,
     pub hooks: Vec<Hook>,
     /// Keeps commands inside the project, except with full access.
     pub sandbox: bool,

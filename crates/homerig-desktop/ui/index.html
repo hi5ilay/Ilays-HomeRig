@@ -46,6 +46,7 @@
           <div id="approval" hidden></div>
           <form id="composer">
             <div id="pictures" hidden></div>
+            <div id="voice" role="status" hidden><i></i><span id="voice-text"></span><button id="voice-cancel" type="button">Cancel</button><button id="voice-stop" class="solid" type="button">Done</button></div>
             <textarea id="message" rows="1" aria-label="Message" placeholder="Describe a task"></textarea>
             <div class="controls">
               <button id="add-picture" class="icon-button" type="button" aria-label="Add pictures" title="Add pictures"><i data-icon="image"></i></button>
@@ -127,7 +128,8 @@
     <nav aria-label="Parts of the settings">
       <button type="button" data-part="models">Models</button>
       <button type="button" data-part="answers">Answers</button>
-      <button type="button" data-part="tools">Web and tools</button>
+      <button type="button" data-part="voice">Voice</button>
+      <button type="button" data-part="tools">Tools</button>
       <button type="button" data-part="commands">Commands</button>
       <button type="button" data-part="schedules">Schedules</button>
     </nav>
@@ -175,6 +177,11 @@
         <label>Arguments<textarea name="args" rows="3" placeholder="One per line"></textarea></label>
         <div class="actions"><button type="button" class="text-button" data-cancel>Cancel</button><button class="solid" type="submit">Save</button></div>
       </form>
+    </section>
+    <section data-part="voice" hidden>
+      <p class="muted">What you say is written down by Whisper on this computer and sent nowhere. It uses the processor, and memory only while you dictate.</p>
+      <div id="voice-models"></div>
+      <label class="switch"><span>Language<small>English only is more accurate if you always speak English</small></span><select id="voice-language"><option value="english">English only</option><option value="detect">Detect it</option></select></label>
     </section>
     <section data-part="commands" hidden>
       <label class="switch"><span>Sandbox<small>Commands can only write to the project and the temporary folder, and have no network. It uses Codex's sandbox and is off with full access</small></span><input id="sandbox" type="checkbox"></label>

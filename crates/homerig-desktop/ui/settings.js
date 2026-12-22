@@ -2,6 +2,7 @@
 
 import * as automation from "./automation.js";
 import * as connect from "./connect.js";
+import * as voice from "./voice.js";
 import { $, button, call, el, toast } from "./dom.js";
 import { menuItem, openMenu, redraw } from "./menu.js";
 
@@ -39,6 +40,7 @@ export function use(next) {
   drawOptions();
   drawMcpServers();
   automation.draw(settings);
+  voice.draw(settings);
   onSettings(next);
   return true;
 }

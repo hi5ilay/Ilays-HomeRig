@@ -6,11 +6,14 @@ mod commands;
 mod monitor;
 mod polystrata;
 mod projects;
+mod recorder;
 mod render;
 mod runner;
 mod state;
 mod terminal;
 mod view;
+mod voice;
+mod whisper;
 
 use homerig_core::settings::{home_folder, Settings};
 use tauri::{Manager, RunEvent};
@@ -51,7 +54,13 @@ fn main() {
             automation::set_sandbox,
             automation::save_schedules,
             automation::run_schedule,
-            automation::dictate,
+            voice::voice_models,
+            voice::use_voice_model,
+            voice::delete_voice_model,
+            voice::set_voice_language,
+            voice::start_listening,
+            voice::stop_listening,
+            voice::cancel_listening,
             accounts::codex_account,
             accounts::codex_sign_in,
             accounts::usage,

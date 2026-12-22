@@ -1,4 +1,4 @@
-//! Web access, hooks, the sandbox, schedules and voice typing.
+//! Web access, hooks, the sandbox and schedules.
 
 use std::time::Duration;
 
@@ -93,25 +93,4 @@ fn tell(app: &AppHandle, event: &str, payload: impl serde::Serialize + Clone) {
     if let Err(error) = app.emit(event, payload) {
         eprintln!("the window could not be told: {error}");
     }
-}
-
-/// Opens the voice typing of Windows for the message box.
-#[tauri::command]
-pub fn dictate() -> Answer<()> {
-    #[cfg(windows)]
-    {
-        use windows::Win32::UI::Input::KeyboardAndMouse as keyboard;
-        let key = |key: keyboard::VIRTUAL_KEY, is_up: bool| {
-            let flags = if is_up { keyboard::KEYEVENTF_KEYUP } else { Default::default() };
-            let input = keyboard::KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() };
-            keyboard::INPUT { r#type: keyboard::INPUT_KEYBOARD, Anonymous: keyboard::INPUT_0 { ki: input } }
-        };
-        let (windows, h) = (keyboard::VK_LWIN, keyboard::VK_H);
-        let keys = [key(windows, false), key(h, false), key(h, true), key(windows, true)];
-        // SAFETY: the list is complete and lives until the call returns.
-        let sent = unsafe { keyboard::SendInput(&keys, size_of::<keyboard::INPUT>() as i32) };
-        if sent as usize == keys.len() { Ok(()) } else { Err("Voice typing could not be opened. Press Windows+H instead.".into()) }
-    }
-    #[cfg(not(windows))]
-    Err("Voice typing works on Windows only.".into())
 }

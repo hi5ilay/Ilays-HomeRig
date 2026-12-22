@@ -206,6 +206,7 @@ async function start() {
   });
   connectControls();
   pictures.setup({ onChange: fitMessage });
+  await voice.setup({ use: settingsView.use, openSettings: settingsView.openSettings });
   await shell.setup();
   const { listen } = window.__TAURI__.event;
   await listen("update", ({ payload }) => receive(payload));

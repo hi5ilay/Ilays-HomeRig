@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::monitor::Monitor;
 use crate::terminal::Terminals;
+use crate::voice::Voice;
 
 pub struct Pending {
     pub request: ApprovalRequest,
@@ -31,6 +32,7 @@ pub struct AppState {
     pub store: SessionStore,
     pub monitor: Monitor,
     pub terminals: Terminals,
+    pub voice: Voice,
     /// Started the first time it is needed.
     pub codex: tokio::sync::Mutex<Option<Arc<Codex>>>,
     settings: Mutex<Settings>,
@@ -46,6 +48,7 @@ impl AppState {
             home,
             monitor: Monitor::default(),
             terminals: Terminals::default(),
+            voice: Voice::default(),
             codex: tokio::sync::Mutex::default(),
             settings: Mutex::new(settings),
             running: Mutex::default(),
