@@ -4,8 +4,11 @@ use thiserror::Error;
 pub enum Error {
     #[error("Could not reach the model server at {url}: {reason}")]
     Unreachable { url: String, reason: String },
-    #[error("The model server answered with an error ({status}): {message}")]
+    #[error("{}", server_text(*status, message))]
     Server { status: u16, message: String },
+    /// What the server has read so far is kept, so trying again is cheap.
+    #[error("Your graphics card is full, so the model could not go on.{} Close something that uses the card, such as a game, and try again.", needed.map(|mib| format!(" It needs {mib} MiB more.")).unwrap_or_default())]
+    GraphicsFull { needed: Option<u64> },
     #[error("The model server sent a reply HomeRig could not read: {0}")]
     BadReply(String),
     #[error("Stopped")]
@@ -28,7 +31,25 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// With status 200 the server failed after it had begun to answer.
+fn server_text(status: u16, message: &str) -> String {
+    let code = if status == 200 { String::new() } else { format!(" ({status})") };
+    format!("The model server answered with an error{code}: {message}")
+}
+
+/// Reads "(110 MiB more" from PolyStrata's message.
+fn needed_mib(message: &str) -> Option<u64> {
+    message.split_once(" MiB more")?.0.rsplit('(').next()?.trim().parse().ok()
+}
+
 impl Error {
+    pub fn server(status: u16, message: String) -> Self {
+        if message.contains("not enough VRAM") {
+            return Self::GraphicsFull { needed: needed_mib(&message) };
+        }
+        Self::Server { status, message }
+    }
+
     pub fn io(context: impl Into<String>, source: std::io::Error) -> Self {
         Self::Io { context: context.into(), source }
     }
@@ -39,5 +60,20 @@ impl Error {
 
     pub fn tool(message: impl Into<String>) -> Self {
         Self::Tool(message.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explains_a_full_graphics_card() {
+        let full = Error::server(200, "not enough VRAM to grow the attention cache to 20480 rows (110 MiB more; the pool holds 0 MiB)".into());
+        assert!(matches!(full, Error::GraphicsFull { needed: Some(110) }));
+        assert!(full.to_string().contains("It needs 110 MiB more."));
+        assert!(matches!(Error::server(500, "not enough VRAM".into()), Error::GraphicsFull { needed: None }));
+        assert_eq!(Error::server(200, "oops".into()).to_string(), "The model server answered with an error: oops");
+        assert_eq!(Error::server(500, "oops".into()).to_string(), "The model server answered with an error (500): oops");
     }
 }

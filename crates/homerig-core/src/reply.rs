@@ -56,7 +56,7 @@ impl ReplyBuilder {
         let chunk: Value = serde_json::from_str(payload)
             .map_err(|_| Error::BadReply(payload.chars().take(200).collect()))?;
         if let Some(error) = chunk.get("error").filter(|e| !e.is_null()) {
-            return Err(Error::Server { status: 200, message: error_text(error) });
+            return Err(Error::server(200, error_text(error)));
         }
         if let Some(usage) = chunk.get("usage").filter(|u| u.is_object()) {
             self.reply.usage = Some(Usage {

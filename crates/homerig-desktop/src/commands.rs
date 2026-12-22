@@ -192,6 +192,22 @@ pub fn send(app: AppHandle, state: State<'_, AppState>, id: Option<String>, mess
     Ok(info)
 }
 
+/// Goes on with a turn that stopped or failed. Returns the chat as it is now.
+#[tauri::command]
+pub fn resume(app: AppHandle, state: State<'_, AppState>, id: String) -> Answer<SessionView> {
+    if state.is_running(&id) {
+        return Err("This chat is still working.".into());
+    }
+    let mut session = state.store.load(&id).map_err(text)?;
+    if !session.can_resume() {
+        return Err("There is nothing to resume. Send a message to go on.".into());
+    }
+    session.resume_turn();
+    let view = session_view(&session, true, None);
+    runner::start(&app, session, Work::Resume)?;
+    Ok(view)
+}
+
 /// Summarizes the older part of a chat to free up context.
 #[tauri::command]
 pub fn compact(app: AppHandle, state: State<'_, AppState>, id: String) -> Answer<()> {

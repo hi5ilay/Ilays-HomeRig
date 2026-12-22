@@ -67,6 +67,9 @@ pub struct Session {
     pub project: Option<PathBuf>,
     #[serde(default)]
     pub branch: Option<String>,
+    /// The last answer ended in the middle.
+    #[serde(default)]
+    pub cut_off: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +108,7 @@ impl Session {
             codex_thread: None,
             project: None,
             branch: None,
+            cut_off: false,
         }
     }
 
@@ -131,9 +135,26 @@ impl Session {
             self.title = if short.len() < line.len() { format!("{short}…") } else { short };
         }
         self.turn += 1;
+        self.cut_off = false;
         self.plan.clear();
         let note = self.note.take();
         self.messages.push(Message { note, images, ..Message::user(text) });
+    }
+
+    /// Whether the last turn ended before the model was done. Codex keeps
+    /// its own chats, so those go on with a message.
+    pub fn can_resume(&self) -> bool {
+        let is_open = self.messages.last().is_some_and(|m| m.role != Role::Assistant || !m.tool_calls.is_empty());
+        self.codex_thread.is_none() && (is_open || self.cut_off)
+    }
+
+    /// Makes the chat ready to go on with the last turn. What comes before
+    /// stays exactly as it was, so the server does not read it again.
+    pub fn resume_turn(&mut self) {
+        if std::mem::take(&mut self.cut_off) {
+            self.messages.pop();
+        }
+        self.close_open_calls("This did not run because HomeRig was closed.");
     }
 
     /// Adds something the model should know at the start of the next turn.

@@ -80,6 +80,8 @@ impl Observer for WindowObserver {
 /// What a chat is started for.
 pub enum Work {
     Message(String, Vec<PathBuf>),
+    /// Goes on with the last turn.
+    Resume,
     Compact,
 }
 
@@ -128,7 +130,11 @@ async fn run(
 ) -> homerig_core::Result<()> {
     let state = app.state::<AppState>();
     if connection.kind == ConnectionKind::Codex {
-        let Work::Message(text, images) = work else { return Err(Error::tool("Codex summarizes its own chats when they get long.")) };
+        let (text, images) = match work {
+            Work::Message(text, images) => (text, images),
+            Work::Resume => return Err(Error::tool("Codex keeps its own chats. Send a message to go on.")),
+            Work::Compact => return Err(Error::tool("Codex summarizes its own chats when they get long.")),
+        };
         let codex = codex(&state).await?;
         let turn = CodexTurn {
             codex: &codex, observer, store: &state.store, home: &state.home,
@@ -174,6 +180,7 @@ async fn run(
     };
     match work {
         Work::Message(text, images) => agent.run_turn(&mut session, &text, images, &options, &cancel).await,
+        Work::Resume => agent.resume(&mut session, &options, &cancel).await,
         Work::Compact => agent.compact(&mut session, &options, &cancel).await,
     }
 }

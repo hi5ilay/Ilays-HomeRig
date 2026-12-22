@@ -199,7 +199,7 @@ impl HttpProvider {
             .ok()
             .and_then(|v| v.get("error").map(error_text))
             .unwrap_or_else(|| body.chars().take(300).collect());
-        Err(Error::Server { status: status.as_u16(), message })
+        Err(Error::server(status.as_u16(), message))
     }
 
     async fn stream(

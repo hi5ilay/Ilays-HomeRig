@@ -35,6 +35,7 @@ pub struct SessionView {
     pub changes: Vec<FileDiff>,
     pub used_tokens: u64,
     pub running: bool,
+    pub can_resume: bool,
     pub approval: Option<ApprovalRequest>,
 }
 
@@ -63,6 +64,7 @@ pub fn session_view(session: &Session, running: bool, approval: Option<ApprovalR
         changes: merged_changes(session),
         used_tokens: session.usage.prompt_tokens + session.usage.completion_tokens,
         running,
+        can_resume: !running && session.can_resume(),
         approval,
     }
 }

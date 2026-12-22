@@ -24,6 +24,10 @@ enum Step {
     Both([(&'static str, Value); 2]),
     /// Answers only once as many requests as the barrier wants are waiting.
     Together(Arc<tokio::sync::Barrier>, &'static str),
+    /// The graphics card has no room.
+    Full,
+    /// Sends part of an answer, then fails.
+    Break(&'static str),
     /// Sends part of an answer, then waits until it is stopped.
     Hang(&'static str),
 }
@@ -51,6 +55,11 @@ impl Provider for Scripted {
             Step::Together(barrier, text) => {
                 tokio::time::timeout(std::time::Duration::from_secs(5), barrier.wait()).await.expect("they do not work side by side");
                 Ok(Reply { content: text.into(), ..Reply::default() })
+            }
+            Step::Full => Err(Error::GraphicsFull { needed: Some(110) }),
+            Step::Break(text) => {
+                on_update(&Reply { content: text.into(), ..Reply::default() });
+                Err(Error::BadReply("gone".into()))
             }
             Step::Hang(text) => {
                 on_update(&Reply { content: text.into(), ..Reply::default() });
@@ -194,6 +203,37 @@ async fn stopping_keeps_the_partial_answer_and_a_usable_chat() {
     assert_eq!(rig.session.messages.last().unwrap().content, "Half an ans");
     rig.go(Mode::Ask).await.unwrap();
     assert_eq!(rig.session.messages.last().unwrap().content, "Hello again.");
+}
+
+/// The failed request and the ones after it have to be the same, or the
+/// server would read everything again.
+#[tokio::test(start_paused = true)]
+async fn a_full_graphics_card_is_tried_again_and_then_resumed() {
+    let mut rig = Rig::new(Decision::Once, vec![write("a.txt", "hi"), Step::Full, Step::Full, Step::Full, Step::Full, Step::Full, Step::Say("Done.")]);
+    assert!(matches!(rig.go(Mode::Ask).await, Err(Error::GraphicsFull { .. })));
+    assert!(rig.session.can_resume());
+    let options = TurnOptions { model: "test".into(), mode: Mode::Ask, context_tokens: 32_768, ..Default::default() };
+    rig.agent.resume(&mut rig.session, &options, &CancellationToken::new()).await.unwrap();
+    assert!(!rig.session.can_resume());
+    let seen = rig.model.seen.lock().unwrap();
+    assert_eq!(seen.len(), 7);
+    assert!(seen[1..].iter().all(|messages| *messages == seen[1]));
+    assert_eq!(rig.session.messages.iter().filter(|m| m.role == Role::User).count(), 1);
+    assert_every_call_is_answered(&rig.session);
+}
+
+#[tokio::test]
+async fn resuming_writes_a_broken_answer_anew() {
+    let mut rig = Rig::new(Decision::Once, vec![Step::Break("Half an ans"), Step::Say("Whole answer.")]);
+    assert!(rig.go(Mode::Ask).await.is_err());
+    let mut saved = rig.agent.store.load(&rig.session.id).unwrap();
+    assert!(saved.can_resume());
+    let options = TurnOptions { model: "test".into(), mode: Mode::Ask, context_tokens: 32_768, ..Default::default() };
+    rig.agent.resume(&mut saved, &options, &CancellationToken::new()).await.unwrap();
+    let texts: Vec<&str> = saved.messages.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(texts, ["do it", "Whole answer."]);
+    let seen = rig.model.seen.lock().unwrap();
+    assert_eq!(seen[0], seen[1]);
 }
 
 #[tokio::test]

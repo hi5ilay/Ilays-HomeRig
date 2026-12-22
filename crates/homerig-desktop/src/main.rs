@@ -83,6 +83,7 @@ fn main() {
             commands::open_session,
             commands::delete_session,
             commands::send,
+            commands::resume,
             commands::stop,
             commands::decide,
             commands::undo,

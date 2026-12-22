@@ -54,7 +54,7 @@ impl AnthropicProvider {
             return Ok(response);
         }
         let body: Value = response.json().await.unwrap_or_default();
-        Err(Error::Server { status: status.as_u16(), message: error_text(&body["error"]) })
+        Err(Error::server(status.as_u16(), error_text(&body["error"])))
     }
 
     async fn stream(&self, request: ChatRequest<'_>, on_update: &mut OnUpdate<'_>) -> Result<Reply> {
@@ -159,7 +159,7 @@ impl Builder {
     fn push(&mut self, payload: &str) -> Result<()> {
         let event: Value = serde_json::from_str(payload).map_err(|_| Error::BadReply(payload.chars().take(200).collect()))?;
         match event["type"].as_str().unwrap_or_default() {
-            "error" => return Err(Error::Server { status: 200, message: error_text(&event["error"]) }),
+            "error" => return Err(Error::server(200, error_text(&event["error"]))),
             "message_start" => {
                 let usage = &event["message"]["usage"];
                 let count = |key: &str| usage[key].as_u64().unwrap_or(0);

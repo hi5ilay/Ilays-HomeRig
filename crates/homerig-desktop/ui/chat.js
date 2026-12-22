@@ -1,6 +1,6 @@
 // The open chat: shows it, and keeps it up to date while the agent works.
 
-import { $, call, el, smoothly, toast } from "./dom.js";
+import { $, button, call, el, smoothly, toast } from "./dom.js";
 import { approvalView, counts, failure, fileDiff, notice, planView } from "./items.js";
 import { Timeline } from "./timeline.js";
 
@@ -58,6 +58,7 @@ function show(view) {
   drawChanges(view.changes);
   drawContext(null);
   setRunning(view.running);
+  drawResume(view.canResume);
   transcript.scrollTop = transcript.scrollHeight;
 }
 
@@ -138,7 +139,23 @@ async function finish(error) {
   transcript.scrollTop = transcript.scrollHeight;
   const { id } = current;
   const view = await call("open_session", { id });
-  if (view && current.id === id) drawChanges(view.changes);
+  if (!view || current.id !== id) return;
+  drawChanges(view.changes);
+  drawResume(view.canResume);
+  transcript.scrollTop = transcript.scrollHeight;
+}
+
+/** Offered while the last turn is not done. */
+function drawResume(canResume) {
+  $("items").querySelector(".resume")?.remove();
+  if (canResume && !current.running) $("items").append(el("div", { class: "resume" }, button("Resume", resume, { class: "solid" }), el("small", { text: "Goes on where it stopped" })));
+}
+
+async function resume(event) {
+  event.currentTarget.disabled = true;
+  const view = await call("resume", { id: current.id });
+  if (view) show(view);
+  else drawResume(true);
 }
 
 function setRunning(running) {
@@ -146,6 +163,7 @@ function setRunning(running) {
   $("stop").hidden = !running;
   $("send").hidden = running;
   $("undo").disabled = running;
+  if (running) drawResume(false);
   drawWaiting();
 }
 

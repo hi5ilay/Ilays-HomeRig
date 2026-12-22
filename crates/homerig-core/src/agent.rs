@@ -24,6 +24,7 @@ use crate::types::{Message, ModelOptions, ToolCall, ToolSpec, Usage};
 use crate::usage::{self, UsageEntry};
 use crate::workspace::Workspace;
 
+const FULL_CARD_WAITS: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(8), Duration::from_secs(15)];
 const MAX_STEPS: usize = 80;
 const MAX_NESTED_STEPS: usize = 20;
 /// How many helpers work at the same time.
@@ -127,6 +128,16 @@ impl Agent {
     /// also when this returns an error.
     pub async fn run_turn(&self, session: &mut Session, text: &str, images: Vec<PathBuf>, options: &TurnOptions, cancel: &CancellationToken) -> Result<()> {
         session.begin_turn(text, images);
+        self.finish_turn(session, options, cancel).await
+    }
+
+    /// Goes on with a turn that stopped or failed, without a new message.
+    pub async fn resume(&self, session: &mut Session, options: &TurnOptions, cancel: &CancellationToken) -> Result<()> {
+        session.resume_turn();
+        self.finish_turn(session, options, cancel).await
+    }
+
+    async fn finish_turn(&self, session: &mut Session, options: &TurnOptions, cancel: &CancellationToken) -> Result<()> {
         self.save(session);
         let result = self.run_steps(session, options, cancel, false).await;
         let reason = if matches!(result, Err(Error::Cancelled)) { "Stopped by the user." } else { "This did not run because of an error." };
@@ -146,7 +157,7 @@ impl Agent {
         let steps = if nested { MAX_NESTED_STEPS } else { MAX_STEPS };
         for _ in 0..steps {
             self.make_room(session, &turn).await?;
-            let reply = self.ask(session, &turn).await?;
+            let reply = self.ask_patiently(session, &turn).await?;
             if reply.tool_calls.is_empty() {
                 if reply.finish_reason.as_deref() == Some("length") {
                     self.notice(&turn, "The model reached its length limit, so the answer may be cut off.");
@@ -161,7 +172,7 @@ impl Agent {
                 self.handle_call(session, &mut turn, call).await?;
             }
         }
-        self.notice(&turn, "Paused after many steps. Send a message to go on.");
+        self.notice(&turn, "Paused after many steps.");
         Ok(())
     }
 
@@ -186,6 +197,24 @@ impl Agent {
         Ok(Turn { options, cancel, tools, context, system, nested, helpers: HashMap::new() })
     }
 
+    /// A full graphics card often has room again a moment later.
+    async fn ask_patiently(&self, session: &mut Session, turn: &Turn<'_>) -> Result<Reply> {
+        for (attempt, wait) in FULL_CARD_WAITS.into_iter().enumerate() {
+            match self.ask(session, turn).await {
+                Err(Error::GraphicsFull { .. }) if !session.cut_off => {}
+                result => return result,
+            }
+            if attempt == 0 {
+                self.notice(turn, "Your graphics card is full. Trying again for a moment.");
+            }
+            tokio::select! {
+                () = turn.cancel.cancelled() => return Err(Error::Cancelled),
+                () = tokio::time::sleep(wait) => {}
+            }
+        }
+        self.ask(session, turn).await
+    }
+
     async fn ask(&self, session: &mut Session, turn: &Turn<'_>) -> Result<Reply> {
         let messages = context::view(session, &turn.system);
         let request = ChatRequest { model: &turn.options.model, messages: &messages, tools: &turn.tools, options: &turn.options.options };
@@ -206,6 +235,7 @@ impl Agent {
                 if !partial.content.is_empty() {
                     self.emit(turn, || Event::ReplyDone { content: partial.content.clone(), reasoning: partial.reasoning.clone() });
                     session.messages.push(Message { reasoning: partial.reasoning, ..Message::assistant(partial.content) });
+                    session.cut_off = !turn.nested;
                 }
                 return Err(error);
             }
