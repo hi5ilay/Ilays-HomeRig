@@ -6,8 +6,9 @@ pub enum Error {
     Unreachable { url: String, reason: String },
     #[error("{}", server_text(*status, message))]
     Server { status: u16, message: String },
-    /// What the server has read so far is kept, so trying again is cheap.
-    #[error("Your graphics card is full, so the model could not go on.{} Close something that uses the card, such as a game, and try again.", needed.map(|mib| format!(" It needs {mib} MiB more.")).unwrap_or_default())]
+    /// The card itself can still have room: PolyStrata sets a limit when it
+    /// loads. What the server has read so far is kept, so trying again is cheap.
+    #[error("The model ran out of graphics memory.{} Try again, and if it keeps happening, restart the model: it may have set its own limit when it loaded.", needed.map(|mib| format!(" It needs {mib} MiB more.")).unwrap_or_default())]
     GraphicsFull { needed: Option<u64> },
     #[error("The model server sent a reply HomeRig could not read: {0}")]
     BadReply(String),

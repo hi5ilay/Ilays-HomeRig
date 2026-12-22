@@ -197,7 +197,7 @@ impl Agent {
         Ok(Turn { options, cancel, tools, context, system, nested, helpers: HashMap::new() })
     }
 
-    /// A full graphics card often has room again a moment later.
+    /// There may be room again a moment later.
     async fn ask_patiently(&self, session: &mut Session, turn: &Turn<'_>) -> Result<Reply> {
         for (attempt, wait) in FULL_CARD_WAITS.into_iter().enumerate() {
             match self.ask(session, turn).await {
@@ -205,7 +205,7 @@ impl Agent {
                 result => return result,
             }
             if attempt == 0 {
-                self.notice(turn, "Your graphics card is full. Trying again for a moment.");
+                self.notice(turn, "The model ran out of graphics memory. Trying again for a moment.");
             }
             tokio::select! {
                 () = turn.cancel.cancelled() => return Err(Error::Cancelled),
