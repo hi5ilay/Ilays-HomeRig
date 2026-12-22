@@ -28,6 +28,7 @@ fn main() {
             let home = home_folder().ok_or("The folder for HomeRig's data was not found.")?;
             let settings = Settings::load(&home)?;
             app.manage(AppState::new(home, settings));
+            polystrata::start_with_homerig(app.handle().clone());
             tauri::async_runtime::spawn(automation::watch_schedules(app.handle().clone()));
             Ok(())
         })
@@ -70,6 +71,9 @@ fn main() {
             polystrata::polystrata_runs,
             polystrata::pick_polystrata,
             polystrata::start_polystrata,
+            polystrata::stop_polystrata,
+            polystrata::set_polystrata_start,
+            polystrata::open_polystrata_log,
             terminal::open_terminal,
             terminal::write_terminal,
             terminal::resize_terminal,
@@ -90,6 +94,7 @@ fn main() {
             if matches!(event, RunEvent::Exit) {
                 let state = app.state::<AppState>();
                 state.terminals.close_all();
+                state.polystrata.stop();
                 tauri::async_runtime::block_on(state.close_external());
             }
         });

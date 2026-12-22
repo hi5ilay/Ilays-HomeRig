@@ -66,7 +66,6 @@ function handleKey(event, terminal) {
 }
 
 export const open = (program = "shell") => openTab(NAMES[program], (cols, rows) => call("open_terminal", { id: chat.currentId(), program, cols, rows }));
-export const openWith = (name, start) => openTab(name, start);
 
 function receive({ id, data, ended }) {
   const tab = tabs.get(id);

@@ -13,6 +13,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::monitor::Monitor;
+use crate::polystrata::Background;
 use crate::terminal::Terminals;
 use crate::voice::Voice;
 
@@ -32,6 +33,7 @@ pub struct AppState {
     pub store: SessionStore,
     pub monitor: Monitor,
     pub terminals: Terminals,
+    pub polystrata: Background,
     pub voice: Voice,
     /// Started the first time it is needed.
     pub codex: tokio::sync::Mutex<Option<Arc<Codex>>>,
@@ -48,6 +50,7 @@ impl AppState {
             home,
             monitor: Monitor::default(),
             terminals: Terminals::default(),
+            polystrata: Background::default(),
             voice: Voice::default(),
             codex: tokio::sync::Mutex::default(),
             settings: Mutex::new(settings),

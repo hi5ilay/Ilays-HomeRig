@@ -51,6 +51,8 @@ function showPart(part) {
 }
 
 export async function openSettings(part = "models") {
+  // Clicked before the app has loaded.
+  if (!settings) return;
   showPart(part);
   closeForms();
   if (!$("settings").open) $("settings").showModal();

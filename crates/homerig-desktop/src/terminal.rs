@@ -24,18 +24,28 @@ struct Terminal {
 impl Terminal {
     /// Ends the program and everything it started, such as a server.
     fn end(mut self) {
-        #[cfg(windows)]
         if let Some(process) = self.process {
-            let mut command = std::process::Command::new("taskkill");
-            command.args(["/T", "/F", "/PID", &process.to_string()]);
-            std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-            // It may have ended already.
-            let _ = command.output();
+            end_with_children(process);
         }
         let _ = self.killer.kill();
         // Windows waits here until the last output has been read, which needs
         // the window. Waiting for it while the window closes would never end.
         std::thread::spawn(move || drop(self));
+    }
+}
+
+/// Keeps Windows from opening a console window for a program.
+pub fn without_window(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000);
+    command
+}
+
+/// Elsewhere only the program itself is ended, by its own handle.
+pub fn end_with_children(process: u32) {
+    if cfg!(windows) {
+        // It may have ended already.
+        let _ = without_window(std::process::Command::new("taskkill").args(["/T", "/F", "/PID", &process.to_string()])).output();
     }
 }
 

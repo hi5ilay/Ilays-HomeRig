@@ -123,6 +123,8 @@ pub struct Settings {
     pub options: ModelOptions,
     /// Where PolyStrata is installed, so HomeRig can start it.
     pub polystrata_folder: Option<PathBuf>,
+    /// The start script to run when HomeRig opens. `None` starts nothing.
+    pub polystrata_start: Option<String>,
     pub mcp_servers: Vec<McpServer>,
     pub web: WebSettings,
     pub voice: VoiceSettings,
