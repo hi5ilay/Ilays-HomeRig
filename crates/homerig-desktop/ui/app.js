@@ -6,7 +6,9 @@ import * as dashboard from "./dashboard.js";
 import { $, button, call, drawIcons, el, folderName, toast } from "./dom.js";
 import { setupInfo, showInfo } from "./info.js";
 import { menuItem, openMenu, setupMenu } from "./menu.js";
+import * as pictures from "./pictures.js";
 import * as settingsView from "./settings.js";
+import * as shell from "./shell.js";
 import * as sidebar from "./sidebar.js";
 import * as suggest from "./suggest.js";
 
@@ -22,7 +24,7 @@ function drawSettings(next) {
   setControl("model", model ? model.label || model.model : "Choose model", model);
   $("mode").querySelector("span").textContent = settingsView.modeName(mode);
   $("hint").replaceChildren(connections.length > 0 ? "Type / for commands and @ to mention a file"
-    : button("Connect a model server to start", settingsView.openSettings, { class: "text-button wanted" }));
+    : button("Connect a model to start", settingsView.openSettings, { class: "text-button wanted" }));
 }
 
 /** A chat stays in its own folder; a new one uses the current project. */
@@ -78,7 +80,7 @@ function showDashboard() {
 async function submit(event) {
   event?.preventDefault();
   const text = $("message").value.trim();
-  if (!text || held) return;
+  if ((!text && !pictures.any()) || held) return;
   suggest.close();
   const outcome = text.startsWith("/") ? await commands.run(text) : "send";
   if (outcome === "done") clearMessage();
@@ -95,11 +97,13 @@ async function send(message) {
   if (!settings.model) return settingsView.openModels();
   if (!chat.folder() && !settings.lastFolder) return openProjects();
   held = [];
-  const info = await call("send", { id: chat.currentId(), message });
+  const info = await call("send", { id: chat.currentId(), message, images: pictures.names() });
   if (info) {
+    const images = pictures.urls();
     $("message").value = "";
+    pictures.clear();
     sidebar.working.add(info.id);
-    await chat.begin(info, message);
+    await chat.begin(info, message, images);
     fitMessage();
     sidebar.addSession({ ...info, title: info.title === "New chat" ? message.replace(/\s+/g, " ").slice(0, 60) : info.title });
   }
@@ -126,7 +130,10 @@ function release() {
 function receive(payload) {
   if (held) return held.push(payload);
   const { sessionId, update } = payload;
-  if (update.type === "finished") sidebar.working.delete(sessionId);
+  if (update.type === "finished") {
+    sidebar.working.delete(sessionId);
+    dashboard.drawUsage();
+  }
   if (update.event?.type === "context") dashboard.measure(update.event);
   return chat.update(payload);
 }
@@ -135,7 +142,7 @@ function fitMessage() {
   const box = $("message");
   box.style.height = "auto";
   box.style.height = `${box.scrollHeight}px`;
-  $("send").disabled = !box.value.trim();
+  $("send").disabled = !box.value.trim() && !pictures.any();
 }
 
 async function onClick(event) {
@@ -183,12 +190,14 @@ async function start() {
     files: async (query) => ((await call("suggest", { id: chat.currentId(), query })) ?? []).map((path) => ({ title: folderName(path), detail: path, insert: path })),
   });
   connectControls();
+  pictures.setup({ onChange: fitMessage });
+  await shell.setup();
   await window.__TAURI__.event.listen("update", ({ payload }) => receive(payload));
   const boot = await call("boot");
   if (!boot) return;
   sidebar.useSessions(boot.sessions);
   settingsView.use(boot.settings);
-  dashboard.setup({ model: () => settings.model, explain: showInfo });
+  dashboard.setup({ model: () => settings.model, settings: () => settings, explain: showInfo });
   newChat();
 }
 

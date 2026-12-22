@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use homerig_core::engine::EngineStats;
 use homerig_core::hardware::{read_sensors, Hardware, HardwareMonitor, Sensors};
+use homerig_core::settings::ConnectionKind;
 use tauri::{AppHandle, Manager, State};
 
 use crate::runner;
@@ -57,5 +58,8 @@ pub async fn hardware(app: AppHandle) -> Result<Hardware, String> {
 pub async fn engine(state: State<'_, AppState>) -> Result<Option<EngineStats>, String> {
     let settings = state.settings();
     let Some(connection) = settings.model.as_ref().and_then(|m| settings.connection(&m.connection_id)) else { return Ok(None) };
-    runner::provider(connection)?.engine_stats().await.map_err(|e| e.to_string())
+    if connection.kind != ConnectionKind::Local {
+        return Ok(None);
+    }
+    runner::server(connection)?.engine_stats().await.map_err(|e| e.to_string())
 }

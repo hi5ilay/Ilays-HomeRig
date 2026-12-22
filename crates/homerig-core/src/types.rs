@@ -1,5 +1,7 @@
 //! Data types shared by the provider, the agent loop and saved sessions.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -39,6 +41,13 @@ pub struct Message {
     /// Sent to the model ahead of the content, but not shown to the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Pictures that belong to the message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<PathBuf>,
+    /// The answer exactly as the server sent it, where it has to be sent
+    /// back unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<Value>,
 }
 
 impl Message {
@@ -51,6 +60,8 @@ impl Message {
             tool_call_id: None,
             is_error: false,
             note: None,
+            images: Vec::new(),
+            raw: None,
         }
     }
 
@@ -81,6 +92,17 @@ pub struct ToolSpec {
     pub name: String,
     pub description: String,
     pub parameters: Value,
+}
+
+/// How a model should answer. What is left out is up to the server.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ModelOptions {
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub max_tokens: Option<u64>,
+    /// How long to think, such as `low` or `high`.
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

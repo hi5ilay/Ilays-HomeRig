@@ -13,6 +13,8 @@ const TOOLS = {
   run_command: ["Running", "Ran", "terminal", "command"],
   update_plan: ["Planning", "Updated the plan", "check", null],
   explore: ["Exploring", "Explored", "search", "search"],
+  ask_user: ["Asking", "Asked", "question", null],
+  web_search: ["Searching the web for", "Searched the web for", "globe", "search"],
   use_skill: ["Loading skill", "Used skill", "spark", null],
 };
 const COUNTS = [["edit", "edited", "file"], ["file", "read", "file"], ["folder", "looked in", "folder"], ["search", "ran", "search"], ["command", "ran", "command"], ["other", "used", "other tool"]];
@@ -25,7 +27,7 @@ const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : noun.endsW
 const toolName = (name) => name.replace(/^mcp__/, "").replaceAll("__", ": ");
 const describe = (name) => TOOLS[name] ?? [`Using ${toolName(name)}`, `Used ${toolName(name)}`, "spark", "other"];
 
-export const userItem = (text) => el("div", { class: "user", text });
+export const userItem = (text, images = []) => el("div", { class: "user" }, ...images.map((src) => el("img", { src, alt: "Picture in your message" })), text && el("span", { text }));
 export const failure = (text) => el("div", { class: "failure", role: "alert", text });
 export const notice = (text) => el("div", { class: "notice", text });
 
@@ -114,7 +116,25 @@ export function editedCard(files, review) {
     counts([...files.values()].flat()));
 }
 
+/** A question from the model: pick an answer or write one. */
+function questionView(request, decide) {
+  const own = el("input", { type: "text", placeholder: "Write your own answer", "aria-label": "Your answer", autocomplete: "off" });
+  const answer = (text) => decide(request.callId, text ? "answer" : "no", text);
+  const form = el("form", { class: "own", on: { submit: (event) => { event.preventDefault(); if (own.value.trim()) answer(own.value.trim()); } } },
+    own, button("Skip", () => answer(null)), el("button", { type: "submit", class: "solid", text: "Answer" }));
+  return [
+    el("div", { class: "ask", text: request.subject }),
+    el("div", { class: "options" }, ...request.options.map((option, index) => {
+      const node = button("", () => answer(option), { class: "option" });
+      node.append(el("b", { text: index + 1 }), el("span", { text: option }));
+      return node;
+    })),
+    form,
+  ];
+}
+
 export function approvalView(request, decide) {
+  if (request.kind === "question") return questionView(request, decide);
   const answers = [
     button("Don't allow", () => answer("no")),
     !request.warning && button(request.kind === "edit" ? "Allow all edits in this chat" : "Always allow in this chat", () => answer("chat")),

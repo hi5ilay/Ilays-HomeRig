@@ -5,6 +5,7 @@ import * as chat from "./chat.js";
 import { $, call, toast } from "./dom.js";
 import { showInfo } from "./info.js";
 import * as settingsView from "./settings.js";
+import * as shell from "./shell.js";
 
 let app = {};
 export const setup = (options) => { app = options; };
@@ -26,7 +27,11 @@ const COMMANDS = {
   copy: { does: "Copy the last answer", run: copy },
   rename: { does: "Rename this chat", takes: "name", run: inChat(rename) },
   stop: { does: "Stop the agent", run: inChat(() => call("stop", { id: chat.currentId() })) },
-  settings: { does: "Set up model servers and MCP servers", run: () => settingsView.openSettings() },
+  shell: { does: "Open a shell in the project", run: () => shell.open() },
+  claude: { does: "Open Claude Code with your Claude plan", run: () => shell.open("claude") },
+  codex: { does: "Open the Codex app's own screen", run: () => shell.open("codex") },
+  connect: { does: "Connect PolyStrata, a subscription or an API key", run: () => settingsView.openSettings() },
+  settings: { does: "Set up models, answers and MCP servers", run: () => settingsView.openSettings() },
   mcp: { does: "Add tools from MCP servers", run: () => settingsView.openMcp() },
   help: { does: "List every command", run: help },
 };

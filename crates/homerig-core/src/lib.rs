@@ -3,6 +3,9 @@
 //! the desktop app and a later CLI can share it.
 
 pub mod agent;
+pub mod anthropic;
+pub mod codex;
+pub mod codex_turn;
 pub mod context;
 pub mod engine;
 pub mod error;
@@ -17,6 +20,7 @@ pub mod session;
 pub mod settings;
 pub mod tools;
 pub mod types;
+pub mod usage;
 pub mod workspace;
 
 pub use error::{Error, Result};

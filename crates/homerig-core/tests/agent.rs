@@ -92,8 +92,8 @@ impl Rig {
     }
 
     async fn run(&mut self, text: &str, mode: Mode, context_tokens: u64, cancel: &CancellationToken) -> Result<()> {
-        let options = TurnOptions { model: "test".into(), mode, context_tokens };
-        self.agent.run_turn(&mut self.session, text, &options, cancel).await
+        let options = TurnOptions { model: "test".into(), mode, context_tokens, options: Default::default() };
+        self.agent.run_turn(&mut self.session, text, Vec::new(), &options, cancel).await
     }
 
     async fn go(&mut self, mode: Mode) -> Result<()> {
@@ -231,7 +231,7 @@ async fn compacting_on_request_keeps_the_chat_but_sends_less() {
     let mut steps: Vec<Step> = (0..6).map(|_| Step::Say("A long answer about the login page and what it does.")).collect();
     steps.push(Step::Say("We worked on the login page."));
     let mut rig = Rig::new(Decision::Once, steps);
-    let options = TurnOptions { model: "test".into(), mode: Mode::Ask, context_tokens: 32_768 };
+    let options = TurnOptions { model: "test".into(), mode: Mode::Ask, context_tokens: 32_768, options: Default::default() };
     let cancel = CancellationToken::new();
     assert!(rig.agent.compact(&mut rig.session, &options, &cancel).await.unwrap_err().to_string().contains("too short"));
     for _ in 0..6 {
@@ -242,4 +242,28 @@ async fn compacting_on_request_keeps_the_chat_but_sends_less() {
     assert_eq!(rig.session.summary.as_deref(), Some("We worked on the login page."));
     assert!(rig.session.summarized_upto > 0);
     assert_eq!(rig.agent.store.load(&rig.session.id).unwrap(), rig.session);
+}
+
+#[tokio::test]
+async fn full_access_never_asks_and_reaches_outside_the_folder() {
+    let outside = tempfile::tempdir().unwrap();
+    let path = outside.path().join("note.txt");
+    let steps = vec![write(path.to_str().unwrap(), "hi"), write(".env", "KEY=1"), Step::Say("Done.")];
+    let mut rig = Rig::new(Decision::No, steps);
+    rig.run("go", Mode::Full, 100_000, &CancellationToken::new()).await.unwrap();
+    assert!(rig.watcher.asked.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "hi");
+    assert!(rig.dir.path().join(".env").exists());
+    let workspace = Workspace::open(rig.dir.path()).unwrap();
+    rig.session.undo_last_changes(&workspace).unwrap();
+    assert!(!path.exists(), "undo covers files outside too");
+}
+
+#[tokio::test]
+async fn the_model_can_ask_the_user() {
+    let ask = Step::Call("ask_user", json!({ "question": "Which color?", "options": ["Red", "Blue"] }));
+    let mut rig = Rig::new(Decision::Answer("Blue".into()), vec![ask, Step::Say("Blue it is.")]);
+    rig.run("paint it", Mode::Full, 100_000, &CancellationToken::new()).await.unwrap();
+    assert_eq!(rig.watcher.asked.lock().unwrap()[0].options, ["Red", "Blue"]);
+    assert!(rig.session.messages.iter().any(|m| m.content == "The user answered: Blue"));
 }

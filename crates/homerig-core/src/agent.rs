@@ -18,7 +18,8 @@ use crate::provider::{ChatRequest, Provider};
 use crate::reply::Reply;
 use crate::session::{now_ms, RecordedChange, Session, SessionStore};
 use crate::tools::{self, files, shell, Action, PlanItem, ToolContext};
-use crate::types::{Message, ToolCall, ToolSpec};
+use crate::types::{Message, ModelOptions, ToolCall, ToolSpec, Usage};
+use crate::usage::{self, UsageEntry};
 use crate::workspace::Workspace;
 
 const MAX_STEPS: usize = 80;
@@ -51,6 +52,8 @@ pub struct ApprovalRequest {
     /// The diff or arguments, when there are any.
     pub detail: Option<String>,
     pub warning: Option<String>,
+    /// Answers to choose from, when the model asks a question.
+    pub options: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +61,8 @@ pub enum Decision {
     Once,
     ForThisChat,
     No,
+    /// What the user said to a question.
+    Answer(String),
 }
 
 #[async_trait]
@@ -79,6 +84,7 @@ pub struct TurnOptions {
     pub model: String,
     pub mode: Mode,
     pub context_tokens: u64,
+    pub options: ModelOptions,
 }
 
 struct Turn<'a> {
@@ -109,8 +115,8 @@ impl Outcome {
 impl Agent {
     /// Runs one turn. The session is left in a state that can be continued,
     /// also when this returns an error.
-    pub async fn run_turn(&self, session: &mut Session, text: &str, options: &TurnOptions, cancel: &CancellationToken) -> Result<()> {
-        session.begin_turn(text);
+    pub async fn run_turn(&self, session: &mut Session, text: &str, images: Vec<PathBuf>, options: &TurnOptions, cancel: &CancellationToken) -> Result<()> {
+        session.begin_turn(text, images);
         self.save(session);
         let result = self.run_steps(session, options, cancel, false).await;
         let reason = if matches!(result, Err(Error::Cancelled)) { "Stopped by the user." } else { "This did not run because of an error." };
@@ -144,6 +150,7 @@ impl Agent {
 
     fn prepare_turn<'a>(&self, session: &Session, options: &'a TurnOptions, cancel: &'a CancellationToken, nested: bool) -> Result<Turn<'a>> {
         let workspace = Workspace::open(&session.workspace)?;
+        let workspace = if options.mode == Mode::Full && !nested { workspace.unrestricted() } else { workspace };
         let skills = find_skills(&workspace, self.home.as_deref());
         let external: Vec<ToolSpec> = self.external.iter().filter(|_| !nested).flat_map(|e| e.specs().to_vec()).collect();
         let mode = if nested { Mode::Plan } else { options.mode };
@@ -164,7 +171,7 @@ impl Agent {
 
     async fn ask(&self, session: &mut Session, turn: &Turn<'_>) -> Result<Reply> {
         let messages = context::view(session, &turn.system);
-        let request = ChatRequest { model: &turn.options.model, messages: &messages, tools: &turn.tools };
+        let request = ChatRequest { model: &turn.options.model, messages: &messages, tools: &turn.tools, options: &turn.options.options };
         let mut partial = Reply::default();
         let mut first_token: Option<Instant> = None;
         let mut on_update = |reply: &Reply| {
@@ -190,16 +197,19 @@ impl Agent {
         session.messages.push(Message {
             reasoning: reply.reasoning.clone(),
             tool_calls: reply.tool_calls.clone(),
+            raw: reply.raw.clone(),
             ..Message::assistant(reply.content.clone())
         });
+        let measured = reply.usage.zip(writing).and_then(|(usage, time)| speed(usage.completion_tokens, time));
         if let Some(usage) = reply.usage {
             session.usage = usage;
+            self.record(turn, usage, measured);
         }
         let used = reply.usage.map_or_else(|| estimate_tokens(&messages, &turn.tools), |u| u.prompt_tokens + u.completion_tokens);
         self.emit(turn, || Event::Context {
             used,
             limit: turn.options.context_tokens,
-            tokens_per_second: reply.usage.zip(writing).and_then(|(usage, time)| speed(usage.completion_tokens, time)),
+            tokens_per_second: measured,
             cached_tokens: reply.usage.and_then(|u| u.cached_tokens),
         });
         self.save_turn(session, turn);
@@ -251,12 +261,12 @@ impl Agent {
             Verdict::Refuse(reason) => return Ok(Outcome::error(reason)),
             Verdict::Ask(_) if turn.nested => return Ok(Outcome::error("A helper cannot do this.")),
             Verdict::Ask(warning) => match self.ask_user(turn, call, &action, warning).await? {
-                Decision::Once => {}
+                Decision::Once | Decision::Answer(_) => {}
                 Decision::ForThisChat => session.grants = permission::grant(&session.grants, &action),
                 Decision::No => return Ok(Outcome::error("The user said no to this. Do not try it another way; ask what they want instead.")),
             },
         }
-        let outcome = self.perform(session, turn, action).await?;
+        let outcome = self.perform(session, turn, call, action).await?;
         if call.name == "read_file" || outcome.change.is_some() {
             remember_file(session, turn, call);
         }
@@ -269,9 +279,12 @@ impl Agent {
             Action::Command { command, .. } => ("command", command.clone(), None),
             Action::SecretRead { path, .. } => ("secret", path.clone(), None),
             Action::External { name, arguments } => ("external", name.clone(), serde_json::to_string_pretty(arguments).ok()),
-            Action::Done(_) | Action::Plan(_) | Action::Explore(_) => return Ok(Decision::Once),
+            Action::Done(_) | Action::Plan(_) | Action::Explore(_) | Action::Question { .. } => return Ok(Decision::Once),
         };
-        let request = ApprovalRequest { call_id: call.id.clone(), kind, subject, detail, warning };
+        self.wait_for_user(turn, ApprovalRequest { call_id: call.id.clone(), kind, subject, detail, warning, options: Vec::new() }).await
+    }
+
+    async fn wait_for_user(&self, turn: &Turn<'_>, request: ApprovalRequest) -> Result<Decision> {
         tokio::select! {
             biased;
             _ = turn.cancel.cancelled() => Err(Error::Cancelled),
@@ -279,7 +292,7 @@ impl Agent {
         }
     }
 
-    async fn perform(&self, session: &mut Session, turn: &Turn<'_>, action: Action) -> Result<Outcome> {
+    async fn perform(&self, session: &mut Session, turn: &Turn<'_>, call: &ToolCall, action: Action) -> Result<Outcome> {
         let workspace = &turn.context.workspace;
         match action {
             Action::Done(output) => Ok(Outcome::ok(output)),
@@ -297,6 +310,13 @@ impl Agent {
                 session.plan = steps.clone();
                 self.emit(turn, || Event::Plan { steps });
                 Ok(Outcome::ok("The plan is shown to the user."))
+            }
+            Action::Question { question, options } => {
+                let request = ApprovalRequest { call_id: call.id.clone(), kind: "question", subject: question, detail: None, warning: None, options };
+                Ok(Outcome::ok(match self.wait_for_user(turn, request).await? {
+                    Decision::Answer(answer) => format!("The user answered: {answer}"),
+                    _ => "The user skipped the question. Decide for yourself, and say what you chose.".into(),
+                }))
             }
             Action::Explore(task) => self.explore(session, turn, &task).await,
             Action::External { name, arguments } => {
@@ -316,7 +336,7 @@ impl Agent {
     /// not fill up the main one.
     async fn explore(&self, session: &Session, turn: &Turn<'_>, task: &str) -> Result<Outcome> {
         let mut helper = Session::new(&session.workspace);
-        helper.begin_turn(task);
+        helper.begin_turn(task, Vec::new());
         Box::pin(self.run_steps(&mut helper, turn.options, turn.cancel, true)).await?;
         let answer = helper.messages.iter().rev().map(|m| &m.content).find(|c| !c.trim().is_empty());
         Ok(Outcome::ok(answer.cloned().unwrap_or_else(|| "The helper found nothing.".into())))
@@ -361,7 +381,7 @@ impl Agent {
             Message::system("You summarize a coding session so that the work can go on without the full text."),
             Message::user(format!("{transcript}\n\n---\nSummarize the above in at most 400 words. Keep: what the user asked for, in their words; decisions; files changed and how; what was tested; what is left to do.")),
         ];
-        let request = ChatRequest { model: &options.model, messages: &messages, tools: &[] };
+        let request = ChatRequest { model: &options.model, messages: &messages, tools: &[], options: &options.options };
         let reply = self.provider.chat(request, &mut |_| {}, cancel).await?;
         if reply.content.trim().is_empty() {
             return Ok(false);
@@ -374,6 +394,17 @@ impl Agent {
     fn emit(&self, turn: &Turn<'_>, event: impl FnOnce() -> Event) {
         if !turn.nested {
             self.observer.event(event());
+        }
+    }
+
+    fn record(&self, turn: &Turn<'_>, usage: Usage, tokens_per_second: Option<f64>) {
+        let Some(home) = &self.home else { return };
+        let entry = UsageEntry {
+            at_ms: now_ms(), model: turn.options.model.clone(), prompt_tokens: usage.prompt_tokens,
+            cached_tokens: usage.cached_tokens.unwrap_or(0), output_tokens: usage.completion_tokens, tokens_per_second,
+        };
+        if let Err(error) = usage::record(home, &entry) {
+            self.notice(turn, &error.to_string());
         }
     }
 

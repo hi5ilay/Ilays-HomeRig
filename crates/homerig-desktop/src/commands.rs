@@ -8,13 +8,14 @@ use homerig_core::permission::Mode;
 use homerig_core::prompts;
 use homerig_core::provider::{HttpProvider, ModelInfo};
 use homerig_core::session::{Session, SessionInfo};
-use homerig_core::settings::{Connection, McpServer, ModelChoice, Settings};
+use homerig_core::settings::{Connection, ConnectionKind, McpServer, ModelChoice, Settings};
 use homerig_core::workspace::{without_verbatim, Workspace};
 use homerig_core::Error;
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::accounts::{codex, image_files};
 use crate::projects::with_projects;
 use crate::runner::Work;
 use crate::state::AppState;
@@ -67,6 +68,7 @@ pub async fn detect_servers() -> Vec<FoundServer> {
     let checks = KNOWN_SERVERS.map(|(port, name)| async move {
         let base_url = format!("http://127.0.0.1:{port}/v1");
         let server = HttpProvider::new(&base_url, None).ok()?;
+        let name = if server.is_polystrata().await { "PolyStrata" } else { name };
         let needs_key = match tokio::time::timeout(DETECT_TIMEOUT, server.models()).await.ok()? {
             Ok(_) => false,
             Err(Error::Server { status: 401, .. }) => true,
@@ -77,22 +79,27 @@ pub async fn detect_servers() -> Vec<FoundServer> {
     join_all(checks).await.into_iter().flatten().collect()
 }
 
+/// Adds a connection, or replaces the one with the same id.
+pub fn with_connection(settings: Settings, connection: Connection) -> Settings {
+    let known = settings.connections.iter().any(|c| c.id == connection.id);
+    let connections = settings.connections.into_iter().map(|c| if c.id == connection.id { connection.clone() } else { c });
+    let connections: Vec<Connection> = connections.collect();
+    let added = (!known).then_some(connection);
+    Settings { connections: connections.into_iter().chain(added).collect(), ..settings }
+}
+
 /// `key` is `None` when it should stay as it is.
 #[tauri::command]
 pub fn save_connection(state: State<'_, AppState>, connection: Connection, key: Option<String>) -> Answer<Settings> {
-    HttpProvider::new(&connection.base_url, None).map_err(text)?;
+    if connection.kind != ConnectionKind::Codex {
+        HttpProvider::new(&connection.base_url, None).map_err(text)?;
+    }
     let id = if connection.id.is_empty() { uuid::Uuid::new_v4().to_string() } else { connection.id.clone() };
     let connection = Connection { id: id.clone(), name: connection.name.trim().into(), base_url: connection.base_url.trim().into(), ..connection };
     if let Some(key) = key {
         keys::write(&id, key.trim())?;
     }
-    let change = |settings: Settings| {
-        let known = settings.connections.iter().any(|c| c.id == id);
-        let connections = settings.connections.into_iter().map(|c| if c.id == id { connection.clone() } else { c });
-        let connections = connections.chain((!known).then(|| connection.clone())).collect();
-        Settings { connections, ..settings }
-    };
-    state.update_settings(change).map_err(text)
+    state.update_settings(|s| with_connection(s, connection)).map_err(text)
 }
 
 #[tauri::command]
@@ -110,7 +117,11 @@ pub fn delete_connection(state: State<'_, AppState>, id: String) -> Answer<Setti
 pub async fn list_models(state: State<'_, AppState>, connection_id: String) -> Answer<Vec<ModelInfo>> {
     let settings = state.settings();
     let connection = settings.connection(&connection_id).ok_or("That server is no longer set up.")?;
-    runner::provider(connection)?.models().await.map_err(text)
+    match connection.kind {
+        ConnectionKind::Codex => codex(&state).await.map_err(text)?.models().await.map_err(text),
+        ConnectionKind::Anthropic => runner::claude(connection)?.models().await.map_err(text),
+        ConnectionKind::Local | ConnectionKind::Api => runner::server(connection)?.models().await.map_err(text),
+    }
 }
 
 #[tauri::command]
@@ -150,9 +161,10 @@ pub fn delete_session(state: State<'_, AppState>, id: String) -> Answer<()> {
 
 /// Sends a message, in a new chat when `id` is `None`.
 #[tauri::command]
-pub fn send(app: AppHandle, state: State<'_, AppState>, id: Option<String>, message: String) -> Answer<SessionInfo> {
+pub fn send(app: AppHandle, state: State<'_, AppState>, id: Option<String>, message: String, images: Vec<String>) -> Answer<SessionInfo> {
     let message = message.trim().to_string();
-    if message.is_empty() {
+    let images = image_files(&state, &images)?;
+    if message.is_empty() && images.is_empty() {
         return Err("Write a message first.".into());
     }
     let mut session = match id {
@@ -169,7 +181,7 @@ pub fn send(app: AppHandle, state: State<'_, AppState>, id: Option<String>, mess
         session.add_note(&instructions);
     }
     let info = session.info();
-    runner::start(&app, session, Work::Message(message))?;
+    runner::start(&app, session, Work::Message(message, images))?;
     Ok(info)
 }
 
@@ -204,11 +216,12 @@ pub fn stop(state: State<'_, AppState>, id: String) {
 }
 
 #[tauri::command]
-pub fn decide(state: State<'_, AppState>, id: String, call_id: String, decision: String) -> Answer<()> {
+pub fn decide(state: State<'_, AppState>, id: String, call_id: String, decision: String, answer: Option<String>) -> Answer<()> {
     let decision = match decision.as_str() {
         "once" => Decision::Once,
         "chat" => Decision::ForThisChat,
         "no" => Decision::No,
+        "answer" => Decision::Answer(answer.filter(|a| !a.trim().is_empty()).ok_or("Write an answer first.")?),
         other => return Err(format!("Unknown answer {other}")),
     };
     let mut running = state.running();

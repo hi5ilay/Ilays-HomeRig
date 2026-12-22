@@ -56,6 +56,9 @@ pub struct Session {
     /// Something the model should know at the start of the next turn.
     #[serde(default)]
     pub note: Option<String>,
+    /// The matching chat inside Codex, once Codex has worked on this one.
+    #[serde(default)]
+    pub codex_thread: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +90,7 @@ impl Session {
             summarized_upto: 0,
             trimmed_upto: 0,
             note: None,
+            codex_thread: None,
         }
     }
 
@@ -99,7 +103,7 @@ impl Session {
         }
     }
 
-    pub fn begin_turn(&mut self, text: &str) {
+    pub fn begin_turn(&mut self, text: &str, images: Vec<PathBuf>) {
         if self.messages.is_empty() {
             let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
             let short: String = line.chars().take(TITLE_CHARS).collect();
@@ -108,7 +112,7 @@ impl Session {
         self.turn += 1;
         self.plan.clear();
         let note = self.note.take();
-        self.messages.push(Message { note, ..Message::user(text) });
+        self.messages.push(Message { note, images, ..Message::user(text) });
     }
 
     /// Adds something the model should know at the start of the next turn.
@@ -139,6 +143,8 @@ impl Session {
     /// Puts back the files changed in the latest turn that changed any.
     /// Changes nothing if one of them was edited since. Returns the paths.
     pub fn undo_last_changes(&mut self, workspace: &Workspace) -> Result<Vec<String>> {
+        // With full access, files outside the folder may have been changed.
+        let workspace = &workspace.clone().unrestricted();
         let turn = self.changes.last().map(|c| c.turn).ok_or_else(|| Error::tool("There is nothing to undo"))?;
         let mut undo: Vec<FileChange> = Vec::new();
         for recorded in self.changes.iter().filter(|c| c.turn == turn) {
@@ -223,7 +229,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path());
         let mut session = Session::new(dir.path());
-        session.begin_turn("Fix   the\nbug");
+        session.begin_turn("Fix   the\nbug", Vec::new());
         store.save(&session).unwrap();
         assert_eq!(store.load(&session.id).unwrap(), session);
         assert_eq!(store.list()[0].title, "Fix the bug");
@@ -237,16 +243,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let workspace = Workspace::open(dir.path()).unwrap();
         let mut session = Session::new(dir.path());
-        session.begin_turn("one");
+        session.begin_turn("one", Vec::new());
         record(&mut session, &workspace, None, "1");
-        session.begin_turn("two");
+        session.begin_turn("two", Vec::new());
         record(&mut session, &workspace, Some("1"), "2");
         record(&mut session, &workspace, Some("2"), "3");
         assert_eq!(session.undo_last_changes(&workspace).unwrap(), ["a.txt"]);
         assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "1");
         session.undo_last_changes(&workspace).unwrap();
         assert!(!dir.path().join("a.txt").exists());
-        session.begin_turn("three");
+        session.begin_turn("three", Vec::new());
         let sent = crate::context::view(&session, "sys");
         assert!(sent.last().unwrap().content.contains("undid your last changes to: a.txt"));
         assert_eq!(session.messages.last().unwrap().content, "three");
@@ -258,7 +264,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let workspace = Workspace::open(dir.path()).unwrap();
         let mut session = Session::new(dir.path());
-        session.begin_turn("one");
+        session.begin_turn("one", Vec::new());
         record(&mut session, &workspace, None, "1");
         std::fs::write(dir.path().join("a.txt"), "mine").unwrap();
         assert!(session.undo_last_changes(&workspace).is_err());

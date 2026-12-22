@@ -26,9 +26,9 @@ export class Timeline {
     return node;
   }
 
-  user(text) {
+  user(text, images) {
     this.endTurn();
-    this.add(userItem(text));
+    this.add(userItem(text, images));
   }
 
   reply({ html, reasoning, done = true }) {
@@ -79,7 +79,7 @@ export class Timeline {
   draw(items, running) {
     this.reset(false);
     for (const item of items) {
-      if (item.type === "user") this.user(item.text);
+      if (item.type === "user") this.user(item.text, item.images);
       else if (item.type === "reply") this.reply(item);
       else {
         this.startTool(item);

@@ -7,13 +7,15 @@ use crate::types::{Message, Role, ToolSpec};
 /// Used when neither the server nor the user says how much fits.
 pub const DEFAULT_CONTEXT_TOKENS: u64 = 16_384;
 const CHARS_PER_TOKEN: usize = 3;
+/// What a picture takes up, roughly, counted as text.
+const IMAGE_CHARS: usize = 3_600;
 const MESSAGE_OVERHEAD: usize = 12;
 const TRIMMED_OUTPUT_CHARS: usize = 300;
 /// The latest messages always stay as they are.
 const KEEP_RECENT: usize = 6;
 
 pub fn estimate_tokens(messages: &[Message], tools: &[ToolSpec]) -> u64 {
-    let text = |m: &Message| m.content.len() + m.tool_calls.iter().map(|c| c.name.len() + c.arguments.len()).sum::<usize>();
+    let text = |m: &Message| m.content.len() + m.images.len() * IMAGE_CHARS + m.tool_calls.iter().map(|c| c.name.len() + c.arguments.len()).sum::<usize>();
     let messages: usize = messages.iter().map(|m| text(m) + MESSAGE_OVERHEAD).sum();
     let tools: usize = tools.iter().map(|t| t.name.len() + t.description.len() + t.parameters.to_string().len()).sum();
     ((messages + tools) / CHARS_PER_TOKEN) as u64
@@ -80,7 +82,7 @@ mod tests {
 
     fn long_session() -> Session {
         let mut session = Session::new(Path::new("."));
-        session.begin_turn("fix it");
+        session.begin_turn("fix it", Vec::new());
         for index in 0..8 {
             let call = ToolCall { id: index.to_string(), name: "read_file".into(), arguments: "{}".into() };
             session.messages.push(Message { tool_calls: vec![call], ..Message::assistant("") });

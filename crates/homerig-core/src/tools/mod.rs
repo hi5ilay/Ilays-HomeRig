@@ -42,6 +42,7 @@ pub enum Action {
     Command { command: String, timeout_secs: u64 },
     Plan(Vec<PlanItem>),
     Explore(String),
+    Question { question: String, options: Vec<String> },
     External { name: String, arguments: Value },
 }
 
@@ -68,6 +69,7 @@ pub fn specs(has_skills: bool, nested: bool) -> Vec<ToolSpec> {
         spec("write_file", "Create a file, or replace a whole file.", &["path", "content"], json!({ "path": text("File path"), "content": text("The complete content") })),
         spec("run_command", &format!("Run a command in the project folder with {}.", shell::shell_name()), &["command"], json!({ "command": text("The command"), "timeout_seconds": number("Up to 600, 120 if left out") })),
         spec("update_plan", "Show the user your steps for a task with several parts. Send the whole list each time.", &["steps"], json!({ "steps": { "type": "array", "items": { "type": "object", "properties": { "step": text("Short description"), "status": { "type": "string", "enum": ["pending", "in_progress", "done"] } }, "required": ["step", "status"] } } })),
+        spec("ask_user", "Ask the user a question and wait for the answer. Use it when a decision is theirs or something important is unclear, not for things you can find out yourself.", &["question"], json!({ "question": text("One clear question"), "options": { "type": "array", "items": { "type": "string" }, "description": "Up to 6 short answers to choose from. The user can also write their own." } })),
         spec("explore", "Let a helper with its own memory look through the project and report back. Good for broad questions. It cannot change anything.", &["task"], json!({ "task": text("What to find out, with all the details it needs") })),
     ];
     let skill = has_skills.then(|| spec("use_skill", "Load the instructions of a skill.", &["name"], json!({ "name": text("Skill name") })));
@@ -115,6 +117,7 @@ pub fn prepare(context: &ToolContext, call: &ToolCall) -> Result<Action> {
             Ok(Action::Command { command: command.into(), timeout_secs: limit.clamp(1, shell::MAX_TIMEOUT_SECS) })
         }
         "update_plan" => args.plan().map(Action::Plan),
+        "ask_user" => Ok(Action::Question { question: args.text("question")?.into(), options: args.list("options") }),
         "explore" => Ok(Action::Explore(args.text("task")?.into())),
         "use_skill" => {
             let name = args.text("name")?;
@@ -129,7 +132,7 @@ pub fn prepare(context: &ToolContext, call: &ToolCall) -> Result<Action> {
 /// A short line for the user about a call, such as the path it touches.
 pub fn summary(call: &ToolCall) -> String {
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or_default();
-    let shown = ["command", "path", "pattern", "task", "name"].iter().find_map(|key| args[*key].as_str());
+    let shown = ["command", "path", "pattern", "task", "question", "name"].iter().find_map(|key| args[*key].as_str());
     shown.unwrap_or_default().chars().take(400).collect()
 }
 
@@ -178,6 +181,12 @@ impl Arguments {
 
     fn flag(&self, key: &str) -> bool {
         self.0[key].as_bool().unwrap_or_else(|| self.0[key].as_str() == Some("true"))
+    }
+
+    /// Up to six texts. A model that sends something else gets none.
+    fn list(&self, key: &str) -> Vec<String> {
+        let texts = self.0[key].as_array().into_iter().flatten().filter_map(|v| v.as_str());
+        texts.map(str::trim).filter(|t| !t.is_empty()).take(6).map(String::from).collect()
     }
 
     fn plan(&self) -> Result<Vec<PlanItem>> {

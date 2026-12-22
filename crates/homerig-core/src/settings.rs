@@ -8,11 +8,29 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::permission::Mode;
 use crate::tools::files::write_atomically;
+use crate::types::ModelOptions;
+
+/// What answers at a connection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConnectionKind {
+    /// A server on this computer or network.
+    #[default]
+    Local,
+    /// An online service with an OpenAI-style API.
+    Api,
+    /// Anthropic's own API, for Claude models.
+    Anthropic,
+    /// The user's Codex app, with their ChatGPT plan.
+    Codex,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
     pub id: String,
+    #[serde(default)]
+    pub kind: ConnectionKind,
     pub name: String,
     pub base_url: String,
     /// Overrides what the server reports.
@@ -43,12 +61,15 @@ pub struct ModelChoice {
     pub label: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub connections: Vec<Connection>,
     pub model: Option<ModelChoice>,
     pub mode: Mode,
+    pub options: ModelOptions,
+    /// Where PolyStrata is installed, so HomeRig can start it.
+    pub polystrata_folder: Option<PathBuf>,
     pub mcp_servers: Vec<McpServer>,
     pub last_folder: Option<PathBuf>,
     /// The folders in the sidebar. `None` until the first start fills it.

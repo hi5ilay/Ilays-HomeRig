@@ -96,7 +96,7 @@ async fn streams_a_reply_with_a_tool_call() {
     let server = HttpProvider::new(&format!("{address}/v1/"), Some(KEY.into())).unwrap();
     let tools = [ToolSpec { name: "look".into(), description: String::new(), parameters: json!({ "type": "object" }) }];
     let messages = [Message::user("hi")];
-    let request = ChatRequest { model: "one", messages: &messages, tools: &tools };
+    let request = ChatRequest { model: "one", messages: &messages, tools: &tools, options: &Default::default() };
     let mut updates = 0;
     let reply = server.chat(request, &mut |_| updates += 1, &CancellationToken::new()).await.unwrap();
     assert_eq!((reply.reasoning.as_str(), reply.tool_calls[0].name.as_str()), ("hm", "look"));

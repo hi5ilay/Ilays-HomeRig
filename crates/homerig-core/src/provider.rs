@@ -1,8 +1,10 @@
 //! Talks to a model server over the OpenAI-compatible chat API.
 
+use std::path::Path;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use base64::prelude::{Engine as _, BASE64_STANDARD};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -11,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::engine::{self, EngineStats};
 use crate::error::{Error, Result};
 use crate::reply::{error_text, Reply, ReplyBuilder, SseLines};
-use crate::types::{Message, Role, ToolSpec};
+use crate::types::{Message, ModelOptions, Role, ToolSpec};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -25,6 +27,7 @@ pub struct ChatRequest<'a> {
     pub model: &'a str,
     pub messages: &'a [Message],
     pub tools: &'a [ToolSpec],
+    pub options: &'a ModelOptions,
 }
 
 #[async_trait]
@@ -46,6 +49,8 @@ pub struct ModelInfo {
     pub label: String,
     /// Whether the server says this model is loaded. `None` if it does not say.
     pub loaded: Option<bool>,
+    #[serde(default)]
+    pub context_tokens: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -53,6 +58,8 @@ pub struct HttpProvider {
     client: reqwest::Client,
     base_url: String,
     api_key: Option<String>,
+    /// Online services are not asked for things only local servers know.
+    is_local: bool,
 }
 
 impl HttpProvider {
@@ -69,7 +76,11 @@ impl HttpProvider {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| unreachable(&base_url, &e))?;
-        Ok(Self { client, base_url, api_key: api_key.filter(|k| !k.is_empty()) })
+        Ok(Self { client, base_url, api_key: api_key.filter(|k| !k.is_empty()), is_local: true })
+    }
+
+    pub fn online(self) -> Self {
+        Self { is_local: false, ..self }
     }
 
     pub async fn models(&self) -> Result<Vec<ModelInfo>> {
@@ -77,8 +88,12 @@ impl HttpProvider {
             return Ok(installed);
         }
         let list = self.get(&format!("{}/models", self.base_url)).await?;
-        let ids = list["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str());
-        Ok(ids.map(|id| ModelInfo { id: id.into(), label: id.into(), loaded: None }).collect())
+        let models = list["data"].as_array().into_iter().flatten().filter_map(|model| {
+            let id = model["id"].as_str()?;
+            let context_tokens = model["context_length"].as_u64().or_else(|| model["context_window"].as_u64());
+            Some(ModelInfo { id: id.into(), label: model["name"].as_str().unwrap_or(id).into(), loaded: None, context_tokens })
+        });
+        Ok(models.collect())
     }
 
     /// Makes the server load `model`, on servers that hold one at a time and
@@ -93,8 +108,15 @@ impl HttpProvider {
         self.send(request, &url).await.map(|_| ())
     }
 
+    pub async fn is_polystrata(&self) -> bool {
+        self.get(&format!("{}/health", self.root())).await.is_ok_and(|health| health["service"] == "strata")
+    }
+
     /// How many tokens the server says fit in its context, if it says.
     pub async fn context_tokens(&self, model: &str) -> Option<u64> {
+        if !self.is_local {
+            return self.models().await.ok()?.into_iter().find(|m| m.id == model)?.context_tokens;
+        }
         let root = self.root();
         if let Ok(health) = self.get(&format!("{root}/health")).await {
             if let Some(tokens) = health["max_context"].as_u64() {
@@ -114,6 +136,9 @@ impl HttpProvider {
     /// What the server reports about its work. `None` if it reports nothing
     /// that HomeRig can read.
     pub async fn engine_stats(&self) -> Result<Option<EngineStats>> {
+        if !self.is_local {
+            return Ok(None);
+        }
         let url = format!("{}/metrics", self.root());
         let request = self.client.get(&url).header("Accept", "application/json").timeout(CONNECT_TIMEOUT);
         match self.send(request, &url).await {
@@ -130,6 +155,9 @@ impl HttpProvider {
     /// The model list of servers that switch between installed models over
     /// `/api/models`. `None` when the server has no such list.
     async fn installed_models(&self) -> Result<Option<Vec<ModelInfo>>> {
+        if !self.is_local {
+            return Ok(None);
+        }
         let list = match self.get(&format!("{}/api/models", self.root())).await {
             Ok(list) => list,
             Err(Error::Server { status: 401 | 403, message }) => {
@@ -142,7 +170,7 @@ impl HttpProvider {
         let models = entries.iter().filter_map(|entry| {
             let id = entry["id"].as_str()?.to_string();
             let named = entry["display_name"].as_str().or_else(|| entry["name"].as_str());
-            Some(ModelInfo { label: named.unwrap_or(&id).to_string(), id, loaded: entry["current"].as_bool() })
+            Some(ModelInfo { label: named.unwrap_or(&id).to_string(), id, loaded: entry["current"].as_bool(), context_tokens: None })
         });
         Ok(Some(models.collect()))
     }
@@ -212,7 +240,7 @@ impl Provider for HttpProvider {
     }
 }
 
-fn unreachable(url: &str, error: &reqwest::Error) -> Error {
+pub(crate) fn unreachable(url: &str, error: &reqwest::Error) -> Error {
     let reason = if error.is_connect() {
         "nothing is answering there. Is the server running?".to_string()
     } else if error.is_timeout() {
@@ -234,11 +262,43 @@ fn request_body(request: &ChatRequest<'_>) -> Value {
         let tools = request.tools.iter().map(|tool| json!({ "type": "function", "function": tool }));
         body["tools"] = tools.collect();
     }
+    let options = request.options;
+    for (key, value) in [("temperature", options.temperature.map(|v| json!(v))), ("top_p", options.top_p.map(|v| json!(v))),
+        ("max_tokens", options.max_tokens.map(|v| json!(v))), ("reasoning_effort", options.effort.as_ref().map(|v| json!(v)))] {
+        if let Some(value) = value {
+            body[key] = value;
+        }
+    }
     body
+}
+
+/// A picture as an address that holds its content.
+pub fn data_url(path: &Path) -> Option<String> {
+    image_data(path).map(|(kind, data)| format!("data:{kind};base64,{data}"))
+}
+
+/// The kind and the content of a picture, ready to be sent. `None` if the
+/// file is gone or is not a picture that models read.
+pub(crate) fn image_data(path: &Path) -> Option<(&'static str, String)> {
+    let kind = match path.extension()?.to_str()?.to_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => return None,
+    };
+    Some((kind, BASE64_STANDARD.encode(std::fs::read(path).ok()?)))
 }
 
 fn wire_message(message: &Message) -> Value {
     let mut wire = json!({ "role": message.role, "content": message.content });
+    let images: Vec<Value> = message.images.iter().filter_map(|path| data_url(path)).map(|url| {
+        json!({ "type": "image_url", "image_url": { "url": url } })
+    }).collect();
+    if !images.is_empty() {
+        let text = json!({ "type": "text", "text": message.content });
+        wire["content"] = std::iter::once(text).chain(images).collect();
+    }
     if message.role == Role::Assistant && !message.tool_calls.is_empty() {
         let calls = message.tool_calls.iter().map(|call| {
             // Servers parse this again to fill the chat template, so text

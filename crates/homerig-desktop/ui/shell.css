@@ -1,0 +1,13 @@
+/* The shell panel at the bottom. */
+#shell { position: relative; flex: none; display: flex; flex-direction: column; height: 300px; border-top: 1px solid var(--line); }
+#shell-edge { position: absolute; z-index: 1; inset: -4px 0 auto; height: 8px; cursor: ns-resize; }
+.shell-head { flex: none; display: flex; align-items: center; gap: 2px; height: 38px; padding: 0 8px; }
+#tabs { display: flex; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tab { display: flex; align-items: center; height: 28px; border-radius: 8px; color: var(--muted); }
+.tab:hover, .tab.current { color: var(--text); background: var(--hover); }
+.tab.ended .open { text-decoration: line-through; }
+.tab .open { height: 100%; padding: 0 2px 0 11px; white-space: nowrap; }
+.tab .icon-button { width: 24px; height: 24px; opacity: 0; }
+.tab:hover .icon-button, .tab.current .icon-button { opacity: 1; }
+#screens { flex: 1; min-height: 0; padding: 0 6px 8px 16px; cursor: text; }
+.screen { height: 100%; }

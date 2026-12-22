@@ -2,7 +2,7 @@
 
 import { el } from "./dom.js";
 
-const KEPT = 90;
+const KEPT = 150;
 const NS = "http://www.w3.org/2000/svg";
 const [WIDTH, HEIGHT] = [100, 30];
 

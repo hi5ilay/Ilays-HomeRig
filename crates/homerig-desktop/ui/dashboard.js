@@ -1,9 +1,15 @@
 // The dashboard: what the model server and this computer are doing.
 
 import { $, button, el } from "./dom.js";
+import { LineChart } from "./charts.js";
 import { Spark } from "./spark.js";
+import * as usage from "./usage.js";
 
-const SECONDS = 2;
+/** Graphics cards report new numbers two to three times a second. */
+const SECONDS = 0.4;
+const HISTORY_MS = 10 * 60_000;
+/** With the dashboard closed only the small readings are left to update. */
+const QUIET_TICKS = 4;
 const SENSOR_HELP = "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor";
 const MISSING = "–";
 
@@ -16,13 +22,14 @@ const megabytes = (bytes) => (bytes >= 2 ** 30 ? gigabytes(bytes) : `${(bytes / 
 const perSecond = (bytes) => `${megabytes(bytes)}/s`;
 
 class Tile {
-  constructor(title, { help, format, max, spark = true, bar = false } = {}) {
-    this.format = format;
+  constructor(title, { help, format, max = null, spark = true, bar = false } = {}) {
+    Object.assign(this, { title, format, max, history: [] });
     this.value = el("strong", { text: MISSING });
     this.detail = el("small");
     this.spark = spark ? new Spark({ format, max, seconds: SECONDS }) : null;
     this.fill = bar ? el("i") : null;
-    this.node = el("div", { class: "tile" }, el("span", { class: "name", text: title, title: help }), this.value, this.detail,
+    const [tag, more] = spark ? ["button", { type: "button", on: { click: () => choose(this) } }] : ["div", {}];
+    this.node = el(tag, { class: "tile", ...more }, el("span", { class: "name", text: title, title: help }), this.value, this.detail,
       this.fill && el("div", { class: "bar" }, this.fill), this.spark?.node);
   }
 
@@ -34,7 +41,11 @@ class Tile {
     if (typeof detail === "string") this.detail.textContent = detail;
     else this.detail.replaceChildren(detail);
     if (this.fill) this.fill.style.width = percent(share ?? 0);
-    this.spark?.push(value ?? null);
+    if (!this.spark) return;
+    this.spark.push(value ?? null);
+    const now = Date.now();
+    this.history = [...this.history.filter((p) => p.at > now - HISTORY_MS), { at: now, value: value ?? null }];
+    if (chosen === this) drawLive();
   }
 }
 
@@ -57,6 +68,10 @@ const tiles = {
 const ENGINE = ["speed", "prompt", "promptCache", "vramHit", "ramHit", "ssdRead"];
 const COMPUTER = ["gpu", "gpuTemp", "vram", "power", "cpu", "cpuTemp", "ram", "disk"];
 
+/** The tile that is shown large. */
+let chosen = tiles.speed;
+let live = null;
+let ticks = 0;
 let options = {};
 /** What HomeRig itself measured in the last answer, for any server. */
 let measured = null;
@@ -69,8 +84,38 @@ export function setup(next) {
   options = next;
   $("engine-tiles").append(...ENGINE.map((name) => tiles[name].node));
   $("computer-tiles").append(...COMPUTER.map((name) => tiles[name].node));
-  setInterval(refresh, SECONDS * 1000);
+  live = new LineChart(210, "The chosen reading over the last minutes");
+  $("live-chart").append(live.node);
+  usage.setup();
+  choose(tiles.speed);
+  setInterval(tick, SECONDS * 1000);
   refresh();
+}
+
+function tick() {
+  ticks++;
+  if (isOpen() || ticks % QUIET_TICKS === 0) refresh();
+}
+
+function choose(tile) {
+  chosen = tile;
+  Object.values(tiles).forEach((t) => t.node.classList.toggle("chosen", t === tile));
+  $("live-name").textContent = tile.title;
+  drawLive();
+}
+
+function drawLive() {
+  if (!live || !isOpen()) return;
+  const oldest = chosen.history[0]?.at ?? Date.now();
+  const span = Date.now() - oldest > 60_000 ? HISTORY_MS / (Date.now() - oldest > 180_000 ? 1 : 3) : 60_000;
+  live.show({ points: chosen.history, format: chosen.format, max: chosen.max, span });
+}
+
+/** Called when an answer is done, so the statistics include it. */
+export function drawUsage() {
+  if (!isOpen()) return;
+  usage.draw();
+  usage.drawLimits(options.settings());
 }
 
 export function show(visible) {
@@ -78,7 +123,9 @@ export function show(visible) {
   $("main").hidden = visible;
   document.body.classList.toggle("on-dashboard", visible);
   $("open-dashboard").classList.toggle("current", visible);
-  if (visible) refresh();
+  if (!visible) return;
+  refresh();
+  drawUsage();
 }
 
 const ask = async (command) => {

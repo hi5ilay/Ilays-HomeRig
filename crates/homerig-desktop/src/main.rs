@@ -1,12 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accounts;
 mod commands;
 mod keys;
 mod monitor;
+mod polystrata;
 mod projects;
 mod render;
 mod runner;
 mod state;
+mod terminal;
 mod view;
 
 use std::path::PathBuf;
@@ -47,6 +50,18 @@ fn main() {
             projects::suggest,
             monitor::hardware,
             monitor::engine,
+            accounts::codex_account,
+            accounts::codex_sign_in,
+            accounts::usage,
+            accounts::set_options,
+            accounts::save_image,
+            polystrata::polystrata,
+            polystrata::pick_polystrata,
+            polystrata::start_polystrata,
+            terminal::open_terminal,
+            terminal::write_terminal,
+            terminal::resize_terminal,
+            terminal::close_terminal,
             commands::compact,
             commands::rename_session,
             commands::open_session,

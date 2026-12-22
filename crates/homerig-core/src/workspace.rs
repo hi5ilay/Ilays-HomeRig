@@ -7,6 +7,8 @@ use crate::error::{Error, Result};
 #[derive(Debug, Clone)]
 pub struct Workspace {
     root: PathBuf,
+    /// Whether paths outside the folder are allowed too.
+    open: bool,
 }
 
 impl Workspace {
@@ -18,7 +20,12 @@ impl Workspace {
         if !canonical.is_dir() {
             return Err(Error::tool(format!("{} is not a folder", root.display())));
         }
-        Ok(Self { root: canonical })
+        Ok(Self { root: canonical, open: false })
+    }
+
+    /// The same folder, without keeping file tools inside it.
+    pub fn unrestricted(self) -> Self {
+        Self { open: true, ..self }
     }
 
     pub fn root(&self) -> &Path {
@@ -29,6 +36,9 @@ impl Workspace {
     /// folder, including through `..` or a symlink.
     pub fn resolve(&self, given: &str) -> Result<PathBuf> {
         let given = given.trim();
+        if self.open && normalize(&self.strip_root(given)).is_none() {
+            return Ok(self.root.join(given));
+        }
         let relative = normalize(&self.strip_root(given)).ok_or_else(|| outside(given))?;
         let full = self.root.join(&relative);
         let mut existing = full.as_path();
@@ -38,7 +48,7 @@ impl Workspace {
         let real = existing
             .canonicalize()
             .map_err(|e| Error::io(format!("Could not read {given}"), e))?;
-        if !real.starts_with(&self.root) {
+        if !self.open && !real.starts_with(&self.root) {
             return Err(outside(given));
         }
         Ok(full)
@@ -47,7 +57,7 @@ impl Workspace {
     /// The path as shown to the user and the model: relative, with `/`.
     pub fn display(&self, path: &Path) -> String {
         let shown = path.strip_prefix(&self.root).unwrap_or(path);
-        let text = shown.to_string_lossy().replace('\\', "/");
+        let text = without_verbatim(shown).to_string_lossy().replace('\\', "/");
         if text.is_empty() { ".".into() } else { text }
     }
 

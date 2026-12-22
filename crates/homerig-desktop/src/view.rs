@@ -6,6 +6,7 @@ use homerig_core::agent::{ApprovalRequest, Event};
 use homerig_core::session::{Session, SessionInfo};
 use homerig_core::tools::files::FileChange;
 use homerig_core::tools::{summary, PlanItem};
+use homerig_core::provider::data_url;
 use homerig_core::types::Role;
 use serde::Serialize;
 
@@ -14,7 +15,7 @@ use crate::render::markdown;
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Item {
-    User { text: String },
+    User { text: String, images: Vec<String> },
     Reply { html: String, reasoning: String },
     Tool { id: String, name: String, summary: String, output: Option<String>, is_error: bool, path: Option<String>, diff: Option<String> },
 }
@@ -72,7 +73,7 @@ fn items(session: &Session) -> Vec<Item> {
     let mut items = Vec::new();
     for message in &session.messages {
         match message.role {
-            Role::User => items.push(Item::User { text: message.content.clone() }),
+            Role::User => items.push(Item::User { text: message.content.clone(), images: message.images.iter().filter_map(|p| data_url(p)).collect() }),
             Role::Assistant => {
                 if !message.content.trim().is_empty() || !message.reasoning.trim().is_empty() {
                     items.push(Item::Reply { html: markdown(&message.content, true), reasoning: message.reasoning.clone() });

@@ -59,13 +59,13 @@ function show(view) {
 }
 
 /** Shows a message that was just sent. Resolves once it is on the page. */
-export async function begin(info, text) {
+export async function begin(info, text, images) {
   const place = () => {
     setEmpty(false);
     current = { ...current, id: info.id, folder: info.workspace };
     $("title").textContent ||= text.split("\n")[0].slice(0, 60);
     $("title").title = info.workspace;
-    timeline.user(text);
+    timeline.user(text, images);
     drawPlan([]);
     setRunning(true);
     transcript.scrollTop = transcript.scrollHeight;
@@ -159,8 +159,8 @@ function drawApproval(request) {
   if (request) timeline.steps?.show("Waiting for you");
 }
 
-async function decide(callId, decision) {
-  if ((await call("decide", { id: current.id, callId, decision })) === undefined) return;
+async function decide(callId, decision, answer = null) {
+  if ((await call("decide", { id: current.id, callId, decision, answer })) === undefined) return;
   timeline.steps?.show("Working");
 }
 

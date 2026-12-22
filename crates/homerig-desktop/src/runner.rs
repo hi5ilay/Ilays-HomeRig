@@ -1,26 +1,32 @@
 //! Runs the agent for a chat and passes what happens on to the window.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use homerig_core::agent::{Agent, ApprovalRequest, Decision, Event, Observer, TurnOptions};
+use homerig_core::anthropic::AnthropicProvider;
+use homerig_core::codex_turn::CodexTurn;
 use homerig_core::context::DEFAULT_CONTEXT_TOKENS;
 use homerig_core::mcp::{ExternalTools, McpClient};
-use homerig_core::provider::HttpProvider;
+use homerig_core::provider::{HttpProvider, Provider};
 use homerig_core::session::Session;
-use homerig_core::settings::{Connection, ModelChoice, Settings};
+use homerig_core::settings::{Connection, ConnectionKind, ModelChoice, Settings};
 use homerig_core::Error;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+use crate::accounts::codex;
 use crate::keys;
 use crate::render::markdown;
 use crate::state::{AppState, Pending, Running};
 use crate::view::{Envelope, Update};
 
-const REDRAW: Duration = Duration::from_millis(60);
+const REDRAW: Duration = Duration::from_millis(33);
+/// Used when an online service does not say how much fits.
+const ONLINE_CONTEXT_TOKENS: u64 = 128_000;
 
 struct WindowObserver {
     app: AppHandle,
@@ -76,13 +82,32 @@ impl Observer for WindowObserver {
     }
 }
 
-pub fn provider(connection: &Connection) -> Result<HttpProvider, String> {
-    HttpProvider::new(&connection.base_url, keys::read(&connection.id)?).map_err(|e| e.to_string())
+pub fn server(connection: &Connection) -> Result<HttpProvider, String> {
+    let server = HttpProvider::new(&connection.base_url, keys::read(&connection.id)?).map_err(|e| e.to_string())?;
+    Ok(if connection.kind == ConnectionKind::Local { server } else { server.online() })
+}
+
+pub fn claude(connection: &Connection) -> Result<AnthropicProvider, String> {
+    AnthropicProvider::new(&connection.base_url, keys::read(&connection.id)?).map_err(|e| e.to_string())
+}
+
+/// Gets the model ready. Returns it with the context size it reports.
+async fn model(connection: &Connection, model: &str) -> homerig_core::Result<(Arc<dyn Provider>, Option<u64>)> {
+    if connection.kind == ConnectionKind::Anthropic {
+        let provider = claude(connection).map_err(Error::Tool)?;
+        let known = provider.models().await?.into_iter().find(|m| m.id == model);
+        return Ok((Arc::new(provider), known.and_then(|m| m.context_tokens).or(Some(ONLINE_CONTEXT_TOKENS))));
+    }
+    let provider = server(connection).map_err(Error::Tool)?;
+    provider.ensure_loaded(model).await?;
+    let reported = provider.context_tokens(model).await;
+    let is_local = connection.kind == ConnectionKind::Local;
+    Ok((Arc::new(provider), reported.or((!is_local).then_some(ONLINE_CONTEXT_TOKENS))))
 }
 
 /// What a chat is started for.
 pub enum Work {
-    Message(String),
+    Message(String, Vec<PathBuf>),
     Compact,
 }
 
@@ -130,39 +155,46 @@ async fn run(
     cancel: CancellationToken,
 ) -> homerig_core::Result<()> {
     let state = app.state::<AppState>();
-    let provider = provider(&connection).map_err(Error::Tool)?;
+    if connection.kind == ConnectionKind::Codex {
+        let Work::Message(text, images) = work else { return Err(Error::tool("Codex summarizes its own chats when they get long.")) };
+        let codex = codex(&state).await?;
+        let turn = CodexTurn {
+            codex: &codex, observer, store: &state.store, home: &state.home,
+            model: &choice.model, mode: settings.mode, options: &settings.options,
+        };
+        return turn.run(&mut session, &text, images, &cancel).await;
+    }
     let prepare = async {
-        provider.ensure_loaded(&choice.model).await?;
-        let reported = provider.context_tokens(&choice.model).await;
+        let (provider, reported) = model(&connection, &choice.model).await?;
         let external = external_tools(&state, &settings, &observer).await;
-        Ok::<_, Error>((connection.context_tokens.or(reported).unwrap_or(DEFAULT_CONTEXT_TOKENS), external))
+        Ok::<_, Error>((provider, connection.context_tokens.or(reported).unwrap_or(DEFAULT_CONTEXT_TOKENS), external))
     };
     let prepared = tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(Error::Cancelled),
         prepared = prepare => prepared,
     };
-    let (context_tokens, external) = match prepared {
+    let (provider, context_tokens, external) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
             // Keep what the user wrote, so nothing has to be typed again.
-            if let Work::Message(text) = &work {
-                session.begin_turn(text);
+            if let Work::Message(text, images) = work {
+                session.begin_turn(&text, images);
                 state.store.save(&session)?;
             }
             return Err(error);
         }
     };
     let agent = Agent {
-        provider: Arc::new(provider),
+        provider,
         observer,
         external,
         store: state.store.clone(),
         home: Some(state.home.clone()),
     };
-    let options = TurnOptions { model: choice.model, mode: settings.mode, context_tokens };
+    let options = TurnOptions { model: choice.model, mode: settings.mode, context_tokens, options: settings.options };
     match work {
-        Work::Message(text) => agent.run_turn(&mut session, &text, &options, &cancel).await,
+        Work::Message(text, images) => agent.run_turn(&mut session, &text, images, &options, &cancel).await,
         Work::Compact => agent.compact(&mut session, &options, &cancel).await,
     }
 }

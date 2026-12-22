@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use homerig_core::agent::{ApprovalRequest, Decision};
+use homerig_core::codex::Codex;
 use homerig_core::mcp::ExternalTools;
 use homerig_core::session::SessionStore;
 use homerig_core::settings::Settings;
@@ -12,6 +13,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::monitor::Monitor;
+use crate::terminal::Terminals;
 
 pub struct Pending {
     pub request: ApprovalRequest,
@@ -28,6 +30,9 @@ pub struct AppState {
     pub home: PathBuf,
     pub store: SessionStore,
     pub monitor: Monitor,
+    pub terminals: Terminals,
+    /// Started the first time it is needed.
+    pub codex: tokio::sync::Mutex<Option<Arc<Codex>>>,
     settings: Mutex<Settings>,
     running: Mutex<HashMap<String, Running>>,
     /// Started the first time they are needed.
@@ -40,6 +45,8 @@ impl AppState {
             store: SessionStore::new(&home),
             home,
             monitor: Monitor::default(),
+            terminals: Terminals::default(),
+            codex: tokio::sync::Mutex::default(),
             settings: Mutex::new(settings),
             running: Mutex::default(),
             external: tokio::sync::Mutex::default(),

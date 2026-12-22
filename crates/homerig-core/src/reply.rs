@@ -12,6 +12,8 @@ pub struct Reply {
     pub tool_calls: Vec<ToolCall>,
     pub usage: Option<Usage>,
     pub finish_reason: Option<String>,
+    /// See [`crate::types::Message::raw`].
+    pub raw: Option<Value>,
 }
 
 /// Splits a byte stream into the `data:` payloads of server-sent events.

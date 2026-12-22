@@ -2,8 +2,13 @@
 
 const SERVICE: &str = "io.github.hi5ilay.homerig";
 
+/// A second copy with its own folder, such as in a test, has its own keys.
+fn service() -> String {
+    std::env::var("HOMERIG_HOME").map_or_else(|_| SERVICE.to_string(), |home| format!("{SERVICE}:{home}"))
+}
+
 fn entry(connection_id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(SERVICE, connection_id).map_err(explain)
+    keyring::Entry::new(&service(), connection_id).map_err(explain)
 }
 
 pub fn read(connection_id: &str) -> Result<Option<String>, String> {
