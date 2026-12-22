@@ -1,1 +1,88 @@
-<!doctype html><title>Ilay's HomeRig</title>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ilay's HomeRig</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="chat.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><img src="icon.png" alt="" width="24" height="24"><span>Ilay's HomeRig</span></div>
+    <button id="new-chat" class="wide" type="button">New chat</button>
+    <nav id="sessions" aria-label="Chats"></nav>
+    <button id="open-settings" class="quiet wide" type="button">Settings</button>
+  </aside>
+
+  <main>
+    <header>
+      <h1 id="title">New chat</h1>
+      <span id="folder-shown" class="muted path"></span>
+      <button id="toggle-changes" class="quiet" type="button" aria-expanded="false" hidden>Changes</button>
+    </header>
+    <section id="transcript" aria-label="Chat"><div id="items"></div></section>
+    <div class="dock">
+      <div id="plan" hidden></div>
+      <form id="composer">
+        <textarea id="message" rows="1" aria-label="Message" placeholder="What should we work on?"></textarea>
+        <div class="controls">
+          <button id="folder" class="chip" type="button">Pick a folder</button>
+          <select id="mode" class="chip" aria-label="What the agent may do">
+            <option value="plan">Plan only</option>
+            <option value="ask">Ask first</option>
+            <option value="autoEdit">Edit freely, ask for commands</option>
+            <option value="full">Full access</option>
+          </select>
+          <button id="model" class="chip" type="button" aria-haspopup="dialog">Pick a model</button>
+          <span class="grow"></span>
+          <span id="context" class="muted" hidden></span>
+          <button id="stop" type="button" hidden>Stop</button>
+          <button id="send" class="primary" type="submit">Send</button>
+        </div>
+      </form>
+    </div>
+  </main>
+
+  <aside id="changes" class="changes" aria-label="Changed files" hidden>
+    <div class="changes-head">
+      <h2>Changed files</h2>
+      <button id="undo" type="button">Undo last changes</button>
+    </div>
+    <p class="muted small">Undo covers files edited by the agent, not effects of commands.</p>
+    <div id="diffs"></div>
+  </aside>
+
+  <dialog id="models" aria-labelledby="models-title">
+    <div class="dialog-head"><h2 id="models-title">Pick a model</h2><button type="button" class="quiet" data-close>Close</button></div>
+    <div id="model-list"></div>
+  </dialog>
+
+  <dialog id="settings" aria-labelledby="settings-title">
+    <div class="dialog-head"><h2 id="settings-title">Settings</h2><button type="button" class="quiet" data-close>Close</button></div>
+    <h3>Model servers</h3>
+    <div id="connections"></div>
+    <div id="found"></div>
+    <form id="connection-form" class="fields" hidden>
+      <label>Name <input name="name" required autocomplete="off"></label>
+      <label>Address <input name="baseUrl" required autocomplete="off" placeholder="http://127.0.0.1:8080/v1"></label>
+      <label>API key <input name="key" type="password" autocomplete="off"><small>Leave empty if the server has none. Kept in your system's credential store.</small></label>
+      <label>Context size <input name="contextTokens" type="number" min="2048" step="1024"><small>In tokens. Leave empty to use what the server reports.</small></label>
+      <div class="row"><button class="primary" type="submit">Save server</button><button type="button" id="cancel-connection">Cancel</button></div>
+    </form>
+    <button id="add-connection" type="button">Add a server</button>
+    <h3>MCP servers</h3>
+    <p class="muted small">Programs that give the agent more tools. They run with your permissions, so only add ones you trust.</p>
+    <div id="mcp-list"></div>
+    <form id="mcp-form" class="fields">
+      <label>Name <input name="name" required autocomplete="off"></label>
+      <label>Command <input name="command" required autocomplete="off" placeholder="npx"></label>
+      <label>Arguments <textarea name="args" rows="2" placeholder="One per line"></textarea></label>
+      <div class="row"><button type="submit">Add MCP server</button></div>
+    </form>
+  </dialog>
+
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

@@ -26,7 +26,10 @@ pub fn view(session: &Session, system: &str) -> Vec<Message> {
             let start: String = message.content.chars().take(TRIMMED_OUTPUT_CHARS).collect();
             return Message { content: format!("{start}\n[older output removed; run the tool again if needed]"), ..message.clone() };
         }
-        message.clone()
+        match &message.note {
+            Some(note) => Message { content: format!("[{note}]\n\n{}", message.content), note: None, ..message.clone() },
+            None => message.clone(),
+        }
     });
     let mut messages: Vec<Message> = std::iter::once(Message::system(system)).chain(kept).collect();
     if let Some(summary) = &session.summary {

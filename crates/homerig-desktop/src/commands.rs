@@ -1,0 +1,221 @@
+//! What the window can ask for.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use futures_util::future::join_all;
+use homerig_core::agent::Decision;
+use homerig_core::permission::Mode;
+use homerig_core::provider::{HttpProvider, ModelInfo};
+use homerig_core::session::{Session, SessionInfo};
+use homerig_core::settings::{Connection, McpServer, ModelChoice, Settings};
+use homerig_core::workspace::{without_verbatim, Workspace};
+use homerig_core::Error;
+use serde::Serialize;
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
+
+use crate::state::AppState;
+use crate::view::{session_view, SessionView};
+use crate::{keys, render, runner};
+
+type Answer<T> = Result<T, String>;
+
+/// Where local model servers usually listen.
+const KNOWN_SERVERS: [(u16, &str); 6] =
+    [(8080, "Local server"), (8088, "Local server"), (11434, "Ollama"), (1234, "LM Studio"), (8000, "Local server"), (5001, "KoboldCpp")];
+const DETECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Boot {
+    settings: Settings,
+    sessions: Vec<SessionInfo>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundServer {
+    name: String,
+    base_url: String,
+    needs_key: bool,
+}
+
+#[tauri::command]
+pub fn boot(state: State<'_, AppState>) -> Boot {
+    Boot { settings: state.settings(), sessions: state.store.list() }
+}
+
+#[tauri::command]
+pub fn sessions(state: State<'_, AppState>) -> Vec<SessionInfo> {
+    state.store.list()
+}
+
+#[tauri::command]
+pub async fn detect_servers() -> Vec<FoundServer> {
+    let checks = KNOWN_SERVERS.map(|(port, name)| async move {
+        let base_url = format!("http://127.0.0.1:{port}/v1");
+        let server = HttpProvider::new(&base_url, None).ok()?;
+        let needs_key = match tokio::time::timeout(DETECT_TIMEOUT, server.models()).await.ok()? {
+            Ok(_) => false,
+            Err(Error::Server { status: 401, .. }) => true,
+            Err(_) => return None,
+        };
+        Some(FoundServer { name: name.into(), base_url, needs_key })
+    });
+    join_all(checks).await.into_iter().flatten().collect()
+}
+
+/// `key` is `None` when it should stay as it is.
+#[tauri::command]
+pub fn save_connection(state: State<'_, AppState>, connection: Connection, key: Option<String>) -> Answer<Settings> {
+    HttpProvider::new(&connection.base_url, None).map_err(text)?;
+    let id = if connection.id.is_empty() { uuid::Uuid::new_v4().to_string() } else { connection.id.clone() };
+    let connection = Connection { id: id.clone(), name: connection.name.trim().into(), base_url: connection.base_url.trim().into(), ..connection };
+    if let Some(key) = key {
+        keys::write(&id, key.trim())?;
+    }
+    let change = |settings: Settings| {
+        let known = settings.connections.iter().any(|c| c.id == id);
+        let connections = settings.connections.into_iter().map(|c| if c.id == id { connection.clone() } else { c });
+        let connections = connections.chain((!known).then(|| connection.clone())).collect();
+        Settings { connections, ..settings }
+    };
+    state.update_settings(change).map_err(text)
+}
+
+#[tauri::command]
+pub fn delete_connection(state: State<'_, AppState>, id: String) -> Answer<Settings> {
+    keys::write(&id, "")?;
+    let change = |settings: Settings| Settings {
+        connections: settings.connections.into_iter().filter(|c| c.id != id).collect(),
+        model: settings.model.filter(|m| m.connection_id != id),
+        ..settings
+    };
+    state.update_settings(change).map_err(text)
+}
+
+#[tauri::command]
+pub async fn list_models(state: State<'_, AppState>, connection_id: String) -> Answer<Vec<ModelInfo>> {
+    let settings = state.settings();
+    let connection = settings.connection(&connection_id).ok_or("That server is no longer set up.")?;
+    runner::provider(connection)?.models().await.map_err(text)
+}
+
+#[tauri::command]
+pub fn choose_model(state: State<'_, AppState>, choice: ModelChoice) -> Answer<Settings> {
+    state.update_settings(|s| Settings { model: Some(choice), ..s }).map_err(text)
+}
+
+#[tauri::command]
+pub fn set_mode(state: State<'_, AppState>, mode: Mode) -> Answer<Settings> {
+    state.update_settings(|s| Settings { mode, ..s }).map_err(text)
+}
+
+#[tauri::command]
+pub async fn save_mcp_servers(state: State<'_, AppState>, servers: Vec<McpServer>) -> Answer<Settings> {
+    let settings = state.update_settings(|s| Settings { mcp_servers: servers, ..s }).map_err(text)?;
+    // Dropping the old ones ends them; the next message starts the new ones.
+    *state.external.lock().await = None;
+    Ok(settings)
+}
+
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle, state: State<'_, AppState>) -> Answer<Option<Settings>> {
+    let (send, picked) = tokio::sync::oneshot::channel();
+    app.dialog().file().pick_folder(move |folder| {
+        // Nobody is waiting any more only if the window was closed.
+        let _ = send.send(folder);
+    });
+    let Some(folder) = picked.await.ok().flatten() else { return Ok(None) };
+    let folder: PathBuf = folder.into_path().map_err(text)?;
+    state.update_settings(|s| Settings { last_folder: Some(folder), ..s }).map(Some).map_err(text)
+}
+
+#[tauri::command]
+pub fn open_session(state: State<'_, AppState>, id: String) -> Answer<SessionView> {
+    let session = state.store.load(&id).map_err(text)?;
+    let running = state.running();
+    let run = running.get(&id);
+    let approval = run.and_then(|r| r.pending.as_ref()).map(|p| p.request.clone());
+    Ok(session_view(&session, run.is_some(), approval))
+}
+
+#[tauri::command]
+pub fn delete_session(state: State<'_, AppState>, id: String) -> Answer<()> {
+    if state.is_running(&id) {
+        return Err("Stop this chat before deleting it.".into());
+    }
+    state.store.delete(&id).map_err(text)
+}
+
+/// Sends a message, in a new chat when `id` is `None`.
+#[tauri::command]
+pub fn send(app: AppHandle, state: State<'_, AppState>, id: Option<String>, message: String) -> Answer<SessionInfo> {
+    let message = message.trim().to_string();
+    if message.is_empty() {
+        return Err("Write a message first.".into());
+    }
+    let session = match id {
+        Some(id) if state.is_running(&id) => return Err("This chat is still working.".into()),
+        Some(id) => state.store.load(&id).map_err(text)?,
+        None => {
+            let folder = state.settings().last_folder.ok_or("Pick a project folder first.")?;
+            let workspace = Workspace::open(&folder).map_err(text)?;
+            Session::new(&without_verbatim(workspace.root()))
+        }
+    };
+    let info = session.info();
+    runner::start(&app, session, message)?;
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn stop(state: State<'_, AppState>, id: String) {
+    if let Some(run) = state.running().get_mut(&id) {
+        run.cancel.cancel();
+        run.pending = None;
+    }
+}
+
+#[tauri::command]
+pub fn decide(state: State<'_, AppState>, id: String, call_id: String, decision: String) -> Answer<()> {
+    let decision = match decision.as_str() {
+        "once" => Decision::Once,
+        "chat" => Decision::ForThisChat,
+        "no" => Decision::No,
+        other => return Err(format!("Unknown answer {other}")),
+    };
+    let mut running = state.running();
+    let run = running.get_mut(&id).ok_or("This chat is not waiting for an answer.")?;
+    // The answer must be for the question that was on screen.
+    let pending = run.pending.take_if(|p| p.request.call_id == call_id).ok_or("That question was already answered.")?;
+    pending.answer.send(decision).map_err(|_| "This chat was stopped.".to_string())
+}
+
+#[tauri::command]
+pub fn undo(state: State<'_, AppState>, id: String) -> Answer<SessionView> {
+    // Held until the end, so that the chat cannot start in between.
+    let running = state.running();
+    if running.contains_key(&id) {
+        return Err("Stop this chat before undoing its changes.".into());
+    }
+    let mut session = state.store.load(&id).map_err(text)?;
+    let workspace = Workspace::open(&session.workspace).map_err(text)?;
+    session.undo_last_changes(&workspace).map_err(text)?;
+    state.store.save(&session).map_err(text)?;
+    Ok(session_view(&session, false, None))
+}
+
+#[tauri::command]
+pub fn open_link(app: AppHandle, url: String) -> Answer<()> {
+    if !render::is_web_link(&url) {
+        return Err("Only web links can be opened.".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(text)
+}

@@ -36,6 +36,9 @@ pub struct Message {
     /// For tool results: whether the tool failed or was refused.
     #[serde(default)]
     pub is_error: bool,
+    /// Sent to the model ahead of the content, but not shown to the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl Message {
@@ -47,6 +50,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: None,
             is_error: false,
+            note: None,
         }
     }
 

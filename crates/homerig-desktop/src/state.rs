@@ -1,0 +1,70 @@
+//! Everything the app keeps while it is open.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use homerig_core::agent::{ApprovalRequest, Decision};
+use homerig_core::mcp::ExternalTools;
+use homerig_core::session::SessionStore;
+use homerig_core::settings::Settings;
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+
+pub struct Pending {
+    pub request: ApprovalRequest,
+    pub answer: oneshot::Sender<Decision>,
+}
+
+/// A chat the agent is working on right now.
+pub struct Running {
+    pub cancel: CancellationToken,
+    pub pending: Option<Pending>,
+}
+
+pub struct AppState {
+    pub home: PathBuf,
+    pub store: SessionStore,
+    settings: Mutex<Settings>,
+    running: Mutex<HashMap<String, Running>>,
+    /// Started the first time they are needed.
+    pub external: tokio::sync::Mutex<Option<Vec<Arc<dyn ExternalTools>>>>,
+}
+
+impl AppState {
+    pub fn new(home: PathBuf, settings: Settings) -> Self {
+        Self {
+            store: SessionStore::new(&home),
+            home,
+            settings: Mutex::new(settings),
+            running: Mutex::default(),
+            external: tokio::sync::Mutex::default(),
+        }
+    }
+
+    pub fn settings(&self) -> Settings {
+        lock(&self.settings).clone()
+    }
+
+    /// Saves changed settings. They only take effect if saving worked.
+    pub fn update_settings(&self, change: impl FnOnce(Settings) -> Settings) -> homerig_core::Result<Settings> {
+        let mut current = lock(&self.settings);
+        let next = change(current.clone());
+        next.save(&self.home)?;
+        *current = next.clone();
+        Ok(next)
+    }
+
+    pub fn running(&self) -> MutexGuard<'_, HashMap<String, Running>> {
+        lock(&self.running)
+    }
+
+    pub fn is_running(&self, id: &str) -> bool {
+        self.running().contains_key(id)
+    }
+}
+
+/// A panic elsewhere must not make the whole app unusable.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

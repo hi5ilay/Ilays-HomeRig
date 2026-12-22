@@ -107,11 +107,8 @@ impl Session {
         }
         self.turn += 1;
         self.plan.clear();
-        let content = match self.note.take() {
-            Some(note) => format!("[{note}]\n\n{text}"),
-            None => text.to_string(),
-        };
-        self.messages.push(Message::user(content));
+        let note = self.note.take();
+        self.messages.push(Message { note, ..Message::user(text) });
     }
 
     /// Answers tool calls that never got a result, because the turn was
@@ -234,6 +231,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "1");
         session.undo_last_changes(&workspace).unwrap();
         assert!(!dir.path().join("a.txt").exists());
+        session.begin_turn("three");
+        let sent = crate::context::view(&session, "sys");
+        assert!(sent.last().unwrap().content.contains("undid your last changes to: a.txt"));
+        assert_eq!(session.messages.last().unwrap().content, "three");
         assert!(session.undo_last_changes(&workspace).is_err());
     }
 

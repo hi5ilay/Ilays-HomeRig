@@ -19,3 +19,8 @@ pulldown-cmark = { version = "0.12", default-features = false, features = ["html
 syntect = { version = "5", default-features = false, features = ["default-syntaxes", "default-themes", "html", "regex-fancy"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
+async-trait = "0.1"
+futures-util = "0.3"
+uuid = { version = "1", features = ["v4"] }
