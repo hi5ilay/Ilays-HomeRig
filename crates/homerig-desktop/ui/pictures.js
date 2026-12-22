@@ -45,6 +45,8 @@ export function setup(options) {
   const picker = $("picture-file");
   $("add-picture").addEventListener("click", () => picker.click());
   picker.addEventListener("change", async () => { await add(picker.files); picker.value = ""; });
+  addEventListener("dragover", (event) => event.preventDefault());
+  addEventListener("drop", (event) => { event.preventDefault(); add(event.dataTransfer.files); });
   $("message").addEventListener("paste", (event) => {
     const files = [...event.clipboardData.files].filter((f) => f.type.startsWith("image/"));
     if (files.length === 0) return;

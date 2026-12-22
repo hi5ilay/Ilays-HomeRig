@@ -4,6 +4,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use homerig_core::keys;
 use homerig_core::settings::{Connection, ConnectionKind, Settings};
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -11,7 +12,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::state::AppState;
 use crate::terminal::{launch, runnable, Launch};
-use crate::{commands, keys};
+use crate::commands;
 
 const CONNECTION_ID: &str = "polystrata";
 
@@ -81,11 +82,11 @@ pub fn start_polystrata(app: AppHandle, state: State<'_, AppState>, script: Stri
     if TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_ok() {
         return Err(format!("A server is already running on port {port}. Stop it first, or connect to it."));
     }
-    let key = match keys::read(CONNECTION_ID)? {
+    let key = match keys::read(CONNECTION_ID).map_err(text)? {
         Some(key) => key,
         None => {
             let key = format!("homerig-{}", uuid::Uuid::new_v4().simple());
-            keys::write(CONNECTION_ID, &key)?;
+            keys::write(CONNECTION_ID, &key).map_err(text)?;
             key
         }
     };

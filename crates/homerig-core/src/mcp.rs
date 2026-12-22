@@ -28,6 +28,8 @@ pub struct ExternalOutput {
 pub trait ExternalTools: Send + Sync {
     fn specs(&self) -> &[ToolSpec];
     async fn call(&self, name: &str, arguments: &Value) -> Result<ExternalOutput>;
+    /// Called when the tools are no longer needed.
+    async fn close(&self) {}
 }
 
 type Reader = Box<dyn AsyncBufRead + Send + Unpin>;

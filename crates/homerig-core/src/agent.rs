@@ -1,11 +1,12 @@
 //! The loop: ask the model, run the tools it calls, repeat until it answers.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use futures_util::future::join_all;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
@@ -17,6 +18,7 @@ use crate::permission::{self, Mode, Verdict};
 use crate::provider::{ChatRequest, Provider};
 use crate::reply::Reply;
 use crate::session::{now_ms, RecordedChange, Session, SessionStore};
+use crate::settings::{Hook, HookEvent};
 use crate::tools::{self, files, shell, Action, PlanItem, ToolContext};
 use crate::types::{Message, ModelOptions, ToolCall, ToolSpec, Usage};
 use crate::usage::{self, UsageEntry};
@@ -24,6 +26,9 @@ use crate::workspace::Workspace;
 
 const MAX_STEPS: usize = 80;
 const MAX_NESTED_STEPS: usize = 20;
+/// How many helpers work at the same time.
+const MAX_HELPERS: usize = 4;
+const HOOK_TIMEOUT: Duration = Duration::from_secs(120);
 /// The same call this many times in a row means the model is stuck.
 const REPEAT_WARNING: usize = 3;
 const REPEAT_STOP: usize = 5;
@@ -79,12 +84,15 @@ pub struct Agent {
     pub home: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TurnOptions {
     pub model: String,
     pub mode: Mode,
     pub context_tokens: u64,
     pub options: ModelOptions,
+    pub hooks: Vec<Hook>,
+    /// Keeps commands inside the project. Full access goes without it.
+    pub sandbox: bool,
 }
 
 struct Turn<'a> {
@@ -94,6 +102,8 @@ struct Turn<'a> {
     context: ToolContext,
     system: String,
     nested: bool,
+    /// What helpers that worked side by side have found, by call.
+    helpers: HashMap<String, Result<Outcome>>,
 }
 
 struct Outcome {
@@ -122,6 +132,12 @@ impl Agent {
         let reason = if matches!(result, Err(Error::Cancelled)) { "Stopped by the user." } else { "This did not run because of an error." };
         session.close_open_calls(reason);
         self.save(session);
+        if result.is_ok() {
+            let folder = Workspace::open(&session.workspace)?;
+            if let Some(problem) = self.run_hooks(options, HookEvent::AfterTurn, folder.root(), &[], cancel).await? {
+                self.observer.event(Event::Notice { text: format!("Your hook failed: {problem}") });
+            }
+        }
         result
     }
 
@@ -137,6 +153,7 @@ impl Agent {
                 }
                 return Ok(());
             }
+            self.run_helpers(session, &mut turn, &reply.tool_calls).await;
             for call in &reply.tool_calls {
                 if cancel.is_cancelled() {
                     return Err(Error::Cancelled);
@@ -166,7 +183,7 @@ impl Agent {
             skills,
         };
         let tools = tools::specs(!context.skills.is_empty(), nested).into_iter().chain(external).collect();
-        Ok(Turn { options, cancel, tools, context, system, nested })
+        Ok(Turn { options, cancel, tools, context, system, nested, helpers: HashMap::new() })
     }
 
     async fn ask(&self, session: &mut Session, turn: &Turn<'_>) -> Result<Reply> {
@@ -217,7 +234,9 @@ impl Agent {
     }
 
     async fn handle_call(&self, session: &mut Session, turn: &mut Turn<'_>, call: &ToolCall) -> Result<()> {
-        self.emit(turn, || Event::ToolStart { id: call.id.clone(), name: call.name.clone(), summary: tools::summary(call) });
+        if !turn.helpers.contains_key(&call.id) {
+            self.announce(turn, call);
+        }
         let repeats = repeated(session, call);
         let outcome = if repeats >= REPEAT_WARNING {
             Ok(Outcome::error("You made this exact call several times in a row. Its result will not change. Try something else, or tell the user what is blocking you."))
@@ -248,7 +267,42 @@ impl Agent {
         Ok(())
     }
 
+    fn announce(&self, turn: &Turn<'_>, call: &ToolCall) {
+        self.emit(turn, || Event::ToolStart { id: call.id.clone(), name: call.name.clone(), summary: tools::summary(call) });
+    }
+
+    /// Several helpers that were called at once also work at once.
+    async fn run_helpers(&self, session: &Session, turn: &mut Turn<'_>, calls: &[ToolCall]) {
+        let tasks: Vec<(&ToolCall, String)> = calls.iter().filter(|c| c.name == "explore" && !turn.nested).filter_map(|call| {
+            let Ok(Action::Explore(task)) = tools::prepare(&turn.context, call) else { return None };
+            Some((call, task))
+        }).collect();
+        if tasks.len() < 2 {
+            return;
+        }
+        tasks.iter().for_each(|(call, _)| self.announce(turn, call));
+        for group in tasks.chunks(MAX_HELPERS) {
+            let found = join_all(group.iter().map(|(_, task)| self.explore(session, turn, task))).await;
+            turn.helpers.extend(group.iter().map(|(call, _)| call.id.clone()).zip(found));
+        }
+    }
+
+    /// Returns what the first hook that failed has to say.
+    async fn run_hooks(&self, options: &TurnOptions, event: HookEvent, folder: &Path, env: &[(&str, &str)], cancel: &CancellationToken) -> Result<Option<String>> {
+        for hook in options.hooks.iter().filter(|h| h.event == event) {
+            let around = shell::Surroundings { env, sandboxed: false };
+            let result = shell::run_in(&hook.command, folder, around, HOOK_TIMEOUT, cancel).await?;
+            if !result.succeeded {
+                return Ok(Some(result.text));
+            }
+        }
+        Ok(None)
+    }
+
     async fn run_call(&self, session: &mut Session, turn: &mut Turn<'_>, call: &ToolCall) -> Result<Outcome> {
+        if let Some(found) = turn.helpers.remove(&call.id) {
+            return found;
+        }
         if !turn.tools.iter().any(|t| t.name == call.name) {
             return Ok(Outcome::error(format!("There is no tool called {}", call.name)));
         }
@@ -300,10 +354,16 @@ impl Agent {
             Action::Change(change) => {
                 change.apply(workspace)?;
                 let done = if change.before.is_some() { "Changed" } else { "Created" };
-                Ok(Outcome { change: Some(change.clone()), ..Outcome::ok(format!("{done} {}", change.path)) })
+                let problem = self.run_hooks(turn.options, HookEvent::AfterEdit, workspace.root(), &[("HOMERIG_FILE", &change.path)], turn.cancel).await?;
+                let note = problem.map(|p| format!("\nThe user's check after edits reports:\n{p}")).unwrap_or_default();
+                Ok(Outcome { change: Some(change.clone()), ..Outcome::ok(format!("{done} {}{note}", change.path)) })
             }
             Action::Command { command, timeout_secs } => {
-                let result = shell::run(&command, workspace.root(), Duration::from_secs(timeout_secs), turn.cancel).await?;
+                if let Some(problem) = self.run_hooks(turn.options, HookEvent::BeforeCommand, workspace.root(), &[("HOMERIG_COMMAND", &command)], turn.cancel).await? {
+                    return Ok(Outcome::error(format!("The user's check before commands stopped this:\n{problem}")));
+                }
+                let around = shell::Surroundings { env: &[], sandboxed: turn.options.sandbox && turn.options.mode != Mode::Full };
+                let result = shell::run_in(&command, workspace.root(), around, Duration::from_secs(timeout_secs), turn.cancel).await?;
                 Ok(Outcome { is_error: !result.succeeded, ..Outcome::ok(result.text) })
             }
             Action::Plan(steps) => {

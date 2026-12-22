@@ -13,6 +13,9 @@ const ICONS = {
   folder: "M2 12.500v-9h4l1.500 2H14v7z",
   gear: "M8 10.200a2.200 2.200 0 1 0 0-4.400 2.200 2.200 0 0 0 0 4.400zM8 1.800v2M8 12.200v2M1.800 8h2M12.200 8h2M3.600 3.600L5 5M11 11l1.400 1.400M12.400 3.600L11 5M5 11l-1.400 1.400",
   maximize: "M4 4h8v8H4z",
+  copy: "M5.500 5.500h8v8h-8zM10.500 5.500v-3h-8v8h3",
+  speaker: "M2.500 6v4h2.500l3.500 3V3L5 6zM11 5.500a3.500 3.500 0 0 1 0 5M13 3.500a6.400 6.400 0 0 1 0 9",
+  mic: "M8 1.800a2 2 0 0 1 2 2V8a2 2 0 0 1-4 0V3.800a2 2 0 0 1 2-2zM3.500 7.500a4.500 4.500 0 0 0 9 0M8 12v2.300",
   globe: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM2 8h12M8 2c2 2 2.500 4 2.500 6S10 12 8 14c-2-2-2.500-4-2.500-6S6 4 8 2z",
   image: "M2.500 3.500h11v9h-11zM2.500 11l3-3 2.500 2.500 2-2 3.500 3M10.500 6.200h.01",
   minimize: "M4 8h8",
@@ -75,11 +78,14 @@ export async function smoothly(change) {
 }
 
 let hideToast;
-export function toast(message) {
-  $("toast").textContent = String(message);
-  $("toast").hidden = false;
+export function toast(message, seconds = 3.5) {
+  const node = $("toast");
+  node.textContent = String(message);
+  // Opened anew, so that it lies above a dialog that was opened since.
+  node.hidePopover();
+  node.showPopover();
   clearTimeout(hideToast);
-  hideToast = setTimeout(() => { $("toast").hidden = true; }, 6000);
+  hideToast = setTimeout(() => node.hidePopover(), seconds * 1000);
 }
 
 /** Calls the Rust side. Shows the problem and returns undefined if it fails. */
@@ -87,7 +93,7 @@ export async function call(command, args) {
   try {
     return await window.__TAURI__.core.invoke(command, args);
   } catch (problem) {
-    toast(problem);
+    toast(problem, 7);
     return undefined;
   }
 }

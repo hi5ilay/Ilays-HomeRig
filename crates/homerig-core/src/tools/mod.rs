@@ -132,7 +132,7 @@ pub fn prepare(context: &ToolContext, call: &ToolCall) -> Result<Action> {
 /// A short line for the user about a call, such as the path it touches.
 pub fn summary(call: &ToolCall) -> String {
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or_default();
-    let shown = ["command", "path", "pattern", "task", "question", "name"].iter().find_map(|key| args[*key].as_str());
+    let shown = ["command", "path", "pattern", "task", "question", "url", "query", "name"].iter().find_map(|key| args[*key].as_str());
     shown.unwrap_or_default().chars().take(400).collect()
 }
 

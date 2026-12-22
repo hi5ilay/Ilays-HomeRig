@@ -4,11 +4,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use homerig_core::engine::EngineStats;
+use homerig_core::connect;
 use homerig_core::hardware::{read_sensors, Hardware, HardwareMonitor, Sensors};
 use homerig_core::settings::ConnectionKind;
 use tauri::{AppHandle, Manager, State};
 
-use crate::runner;
 use crate::state::AppState;
 
 /// How long to wait before looking for a missing sensor program again.
@@ -61,5 +61,5 @@ pub async fn engine(state: State<'_, AppState>) -> Result<Option<EngineStats>, S
     if connection.kind != ConnectionKind::Local {
         return Ok(None);
     }
-    runner::server(connection)?.engine_stats().await.map_err(|e| e.to_string())
+    connect::server(connection).map_err(|e| e.to_string())?.engine_stats().await.map_err(|e| e.to_string())
 }

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::permission::Mode;
+use crate::schedule::Schedule;
 use crate::tools::files::write_atomically;
 use crate::types::ModelOptions;
 
@@ -49,6 +50,49 @@ pub struct McpServer {
     pub env: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchService {
+    Brave,
+    Tavily,
+    /// A search engine that people run themselves.
+    Searxng,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WebSettings {
+    pub read: bool,
+    pub browser: bool,
+    pub search: Option<SearchService>,
+    /// The address of the user's own SearXNG.
+    pub search_url: String,
+}
+
+impl Default for WebSettings {
+    fn default() -> Self {
+        Self { read: true, browser: true, search: None, search_url: String::new() }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HookEvent {
+    /// Can stop the command by failing.
+    BeforeCommand,
+    /// The model is told when it fails, for example about a lint error.
+    AfterEdit,
+    AfterTurn,
+}
+
+/// A command of the user's that runs along with the agent's work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hook {
+    pub event: HookEvent,
+    pub command: String,
+}
+
 /// The model the user picked. There is no default: until the user picks
 /// one, there is none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,9 +115,20 @@ pub struct Settings {
     /// Where PolyStrata is installed, so HomeRig can start it.
     pub polystrata_folder: Option<PathBuf>,
     pub mcp_servers: Vec<McpServer>,
+    pub web: WebSettings,
+    pub hooks: Vec<Hook>,
+    /// Keeps commands inside the project, except with full access.
+    pub sandbox: bool,
+    pub schedules: Vec<Schedule>,
     pub last_folder: Option<PathBuf>,
     /// The folders in the sidebar. `None` until the first start fills it.
     pub projects: Option<Vec<PathBuf>>,
+}
+
+/// Where settings, chats and usage are kept. The app and the command line
+/// use the same folder. `HOMERIG_HOME` puts it somewhere else.
+pub fn home_folder() -> Option<PathBuf> {
+    std::env::var_os("HOMERIG_HOME").map(PathBuf::from).or_else(|| Some(dirs::data_dir()?.join("io.github.hi5ilay.homerig")))
 }
 
 impl Settings {

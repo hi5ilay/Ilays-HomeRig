@@ -1,5 +1,6 @@
 // Model servers, the menus for model and mode, and MCP servers.
 
+import * as automation from "./automation.js";
 import * as connect from "./connect.js";
 import { $, button, call, el, toast } from "./dom.js";
 import { menuItem, openMenu, redraw } from "./menu.js";
@@ -22,6 +23,8 @@ export function setup(options) {
   $("settings").querySelector("[data-close]").addEventListener("click", () => $("settings").close());
   document.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", closeForms));
   connect.setup({ use, edit });
+  automation.setup({ use });
+  document.querySelectorAll("#settings nav button").forEach((b) => b.addEventListener("click", () => showPart(b.dataset.part)));
   $("options-form").addEventListener("change", saveOptions);
   $("options-form").addEventListener("submit", (event) => event.preventDefault());
   $("add-mcp").addEventListener("click", () => { closeForms(); $("mcp-form").hidden = false; $("mcp-form").elements.name.focus(); });
@@ -35,11 +38,18 @@ export function use(next) {
   drawConnections();
   drawOptions();
   drawMcpServers();
+  automation.draw(settings);
   onSettings(next);
   return true;
 }
 
-export async function openSettings() {
+function showPart(part) {
+  document.querySelectorAll("#settings nav button").forEach((b) => b.setAttribute("aria-current", String(b.dataset.part === part)));
+  document.querySelectorAll("#settings section").forEach((section) => { section.hidden = section.dataset.part !== part; });
+}
+
+export async function openSettings(part = "models") {
+  showPart(part);
   closeForms();
   if (!$("settings").open) $("settings").showModal();
   connect.draw(settings);
@@ -120,7 +130,7 @@ async function saveOptions() {
 }
 
 export async function openMcp() {
-  await openSettings();
+  await openSettings("tools");
   $("add-mcp").click();
 }
 
@@ -137,7 +147,7 @@ export async function openModels() {
   const content = () => [
     ...[...lists].flatMap(([connection, list]) => [el("div", { class: "label", text: connection.name }), ...list]),
     el("hr"),
-    menuItem({ title: "Connect more models", click: openSettings }),
+    menuItem({ title: "Connect more models", click: () => openSettings() }),
   ];
   openMenu($("model"), ...content());
   return Promise.all(settings.connections.map(async (connection) => {

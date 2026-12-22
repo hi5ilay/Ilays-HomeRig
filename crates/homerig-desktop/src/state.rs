@@ -66,6 +66,14 @@ impl AppState {
         Ok(next)
     }
 
+    /// Ends the browser and the MCP servers. The next message starts them
+    /// again.
+    pub async fn close_external(&self) {
+        for tools in self.external.lock().await.take().unwrap_or_default() {
+            tools.close().await;
+        }
+    }
+
     pub fn running(&self) -> MutexGuard<'_, HashMap<String, Running>> {
         lock(&self.running)
     }

@@ -20,10 +20,13 @@ syntect = { version = "5", default-features = false, features = ["default-syntax
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
-keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 async-trait = "0.1"
 base64 = "0.22"
 portable-pty = "0.9"
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse"] }

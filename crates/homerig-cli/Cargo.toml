@@ -1,0 +1,18 @@
+[package]
+name = "homerig-cli"
+description = "Ilay's HomeRig in the terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "homerig"
+path = "src/main.rs"
+
+[dependencies]
+homerig-core = { path = "../homerig-core" }
+tokio = { workspace = true, features = ["signal"] }
+tokio-util.workspace = true
+async-trait = "0.1"
+clap = { version = "4", features = ["derive"] }

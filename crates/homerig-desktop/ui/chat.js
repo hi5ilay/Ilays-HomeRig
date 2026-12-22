@@ -12,7 +12,10 @@ let lastContext = null;
 
 export const currentId = () => current.id;
 export const isRunning = () => current.running;
+/** The project, also when the chat works in a copy of it. */
 export const folder = () => current.folder ?? null;
+export const branch = () => current.branch ?? null;
+const place = (info) => ({ folder: info.project ?? info.workspace, branch: info.branch });
 export const context = () => lastContext;
 
 export function setup(options) {
@@ -45,7 +48,7 @@ export async function open(id) {
 }
 
 function show(view) {
-  current = { id: view.info.id, running: view.running, folder: view.info.workspace };
+  current = { id: view.info.id, running: view.running, ...place(view.info) };
   setEmpty(false);
   $("title").textContent = view.info.title;
   $("title").title = view.info.workspace;
@@ -60,9 +63,9 @@ function show(view) {
 
 /** Shows a message that was just sent. Resolves once it is on the page. */
 export async function begin(info, text, images) {
-  const place = () => {
+  const showIt = () => {
     setEmpty(false);
-    current = { ...current, id: info.id, folder: info.workspace };
+    current = { ...current, id: info.id, ...place(info) };
     $("title").textContent ||= text.split("\n")[0].slice(0, 60);
     $("title").title = info.workspace;
     timeline.user(text, images);
@@ -70,8 +73,8 @@ export async function begin(info, text, images) {
     setRunning(true);
     transcript.scrollTop = transcript.scrollHeight;
   };
-  if (current.id === null) await smoothly(place);
-  else place();
+  if (current.id === null) await smoothly(showIt);
+  else showIt();
 }
 
 /** The agent works without a new message, for example on a summary. */

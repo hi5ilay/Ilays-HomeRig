@@ -4,12 +4,15 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use homerig_core::agent::Decision;
+use homerig_core::connect;
+use homerig_core::keys;
 use homerig_core::permission::Mode;
 use homerig_core::prompts;
 use homerig_core::provider::{HttpProvider, ModelInfo};
 use homerig_core::session::{Session, SessionInfo};
 use homerig_core::settings::{Connection, ConnectionKind, McpServer, ModelChoice, Settings};
 use homerig_core::workspace::{without_verbatim, Workspace};
+use homerig_core::worktree;
 use homerig_core::Error;
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -20,7 +23,7 @@ use crate::projects::with_projects;
 use crate::runner::Work;
 use crate::state::AppState;
 use crate::view::{session_view, SessionView};
-use crate::{keys, render, runner};
+use crate::{render, runner};
 
 type Answer<T> = Result<T, String>;
 
@@ -97,14 +100,14 @@ pub fn save_connection(state: State<'_, AppState>, connection: Connection, key: 
     let id = if connection.id.is_empty() { uuid::Uuid::new_v4().to_string() } else { connection.id.clone() };
     let connection = Connection { id: id.clone(), name: connection.name.trim().into(), base_url: connection.base_url.trim().into(), ..connection };
     if let Some(key) = key {
-        keys::write(&id, key.trim())?;
+        keys::write(&id, key.trim()).map_err(text)?;
     }
     state.update_settings(|s| with_connection(s, connection)).map_err(text)
 }
 
 #[tauri::command]
 pub fn delete_connection(state: State<'_, AppState>, id: String) -> Answer<Settings> {
-    keys::write(&id, "")?;
+    keys::write(&id, "").map_err(text)?;
     let change = |settings: Settings| Settings {
         connections: settings.connections.into_iter().filter(|c| c.id != id).collect(),
         model: settings.model.filter(|m| m.connection_id != id),
@@ -117,11 +120,10 @@ pub fn delete_connection(state: State<'_, AppState>, id: String) -> Answer<Setti
 pub async fn list_models(state: State<'_, AppState>, connection_id: String) -> Answer<Vec<ModelInfo>> {
     let settings = state.settings();
     let connection = settings.connection(&connection_id).ok_or("That server is no longer set up.")?;
-    match connection.kind {
-        ConnectionKind::Codex => codex(&state).await.map_err(text)?.models().await.map_err(text),
-        ConnectionKind::Anthropic => runner::claude(connection)?.models().await.map_err(text),
-        ConnectionKind::Local | ConnectionKind::Api => runner::server(connection)?.models().await.map_err(text),
+    if connection.kind == ConnectionKind::Codex {
+        return codex(&state).await.map_err(text)?.models().await.map_err(text);
     }
+    connect::models(connection).await.map_err(text)
 }
 
 #[tauri::command]
@@ -137,8 +139,7 @@ pub fn set_mode(state: State<'_, AppState>, mode: Mode) -> Answer<Settings> {
 #[tauri::command]
 pub async fn save_mcp_servers(state: State<'_, AppState>, servers: Vec<McpServer>) -> Answer<Settings> {
     let settings = state.update_settings(|s| Settings { mcp_servers: servers, ..s }).map_err(text)?;
-    // Dropping the old ones ends them; the next message starts the new ones.
-    *state.external.lock().await = None;
+    state.close_external().await;
     Ok(settings)
 }
 
@@ -151,17 +152,22 @@ pub fn open_session(state: State<'_, AppState>, id: String) -> Answer<SessionVie
     Ok(session_view(&session, run.is_some(), approval))
 }
 
+/// Returns a note when the chat's own copy of the project was kept.
 #[tauri::command]
-pub fn delete_session(state: State<'_, AppState>, id: String) -> Answer<()> {
+pub fn delete_session(state: State<'_, AppState>, id: String) -> Answer<Option<String>> {
     if state.is_running(&id) {
         return Err("Stop this chat before deleting it.".into());
     }
-    state.store.delete(&id).map_err(text)
+    let session = state.store.load(&id);
+    state.store.delete(&id).map_err(text)?;
+    let Some((project, folder)) = session.ok().and_then(|s| Some((s.project?, s.workspace))) else { return Ok(None) };
+    let was_kept = worktree::remove(&project, &folder).is_err();
+    Ok(was_kept.then(|| format!("Its copy has changes that are not committed, so it was kept in {}", folder.display())))
 }
 
 /// Sends a message, in a new chat when `id` is `None`.
 #[tauri::command]
-pub fn send(app: AppHandle, state: State<'_, AppState>, id: Option<String>, message: String, images: Vec<String>) -> Answer<SessionInfo> {
+pub fn send(app: AppHandle, state: State<'_, AppState>, id: Option<String>, message: String, images: Vec<String>, separate: bool) -> Answer<SessionInfo> {
     let message = message.trim().to_string();
     let images = image_files(&state, &images)?;
     if message.is_empty() && images.is_empty() {
@@ -173,7 +179,8 @@ pub fn send(app: AppHandle, state: State<'_, AppState>, id: Option<String>, mess
         None => {
             let folder = state.settings().last_folder.ok_or("Pick a project folder first.")?;
             let workspace = Workspace::open(&folder).map_err(text)?;
-            Session::new(&without_verbatim(workspace.root()))
+            let folder = without_verbatim(workspace.root());
+            if separate { Session::in_worktree(&folder, worktree::create(&folder, &state.home).map_err(text)?) } else { Session::new(&folder) }
         }
     };
     let workspace = Workspace::open(&session.workspace).map_err(text)?;

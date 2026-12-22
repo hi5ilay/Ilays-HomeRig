@@ -50,6 +50,7 @@
             <div class="controls">
               <button id="add-picture" class="icon-button" type="button" aria-label="Add pictures" title="Add pictures"><i data-icon="image"></i></button>
               <input id="picture-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+              <button id="dictate" class="icon-button" type="button" aria-label="Type with your voice" title="Type with your voice"><i data-icon="mic"></i></button>
               <button id="folder" class="text-button" type="button" aria-haspopup="menu"><i data-icon="folder"></i><span></span><i data-icon="chevron"></i></button>
               <button id="mode" class="text-button" type="button" aria-haspopup="menu"><i data-icon="shield"></i><span></span><i data-icon="chevron"></i></button>
               <span class="grow"></span>
@@ -123,8 +124,14 @@
 
   <dialog id="settings" aria-labelledby="settings-title">
     <div class="dialog-head"><h2 id="settings-title">Settings</h2><button type="button" class="icon-button" data-close aria-label="Close settings"><i data-icon="close"></i></button></div>
-    <section>
-      <div class="section-head"><h3>Models</h3></div>
+    <nav aria-label="Parts of the settings">
+      <button type="button" data-part="models">Models</button>
+      <button type="button" data-part="answers">Answers</button>
+      <button type="button" data-part="tools">Web and tools</button>
+      <button type="button" data-part="commands">Commands</button>
+      <button type="button" data-part="schedules">Schedules</button>
+    </nav>
+    <section data-part="models">
       <div id="connections"></div>
       <div id="found"></div>
       <div id="plans"></div>
@@ -138,8 +145,7 @@
         <div class="actions"><button type="button" class="text-button" data-cancel>Cancel</button><button class="solid" type="submit">Save</button></div>
       </form>
     </section>
-    <section>
-      <div class="section-head"><h3>Answers</h3></div>
+    <section data-part="answers" hidden>
       <p class="muted">Empty means the server decides. Claude ignores temperature and top P.</p>
       <form id="options-form" class="fields pairs">
         <label>Thinking<select name="effort"><option value="">Server decides</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
@@ -148,7 +154,18 @@
         <label>Top P<input name="topP" type="number" min="0" max="1" step="0.05"></label>
       </form>
     </section>
-    <section>
+    <section data-part="tools" hidden>
+      <form id="web-form">
+        <label class="switch"><span>Read web pages<small>The agent can open addresses and read them as text</small></span><input name="read" type="checkbox"></label>
+        <label class="switch"><span>Use a browser<small>A private window you can watch. None of your sign-ins are in it</small></span><input name="browser" type="checkbox"></label>
+        <label class="switch"><span>Search the web<small>What is searched for is sent to this service</small></span><select name="search"><option value="">Off</option><option value="searxng">SearXNG</option><option value="brave">Brave</option><option value="tavily">Tavily</option></select></label>
+        <div class="fields">
+          <label>Address of your SearXNG<input name="searchUrl" autocomplete="off" placeholder="http://127.0.0.1:8888"></label>
+          <label>API key<input name="key" type="password" autocomplete="off" placeholder="Unchanged"><small>Kept in Windows Credential Manager.</small></label>
+        </div>
+      </form>
+    </section>
+    <section data-part="tools" hidden>
       <div class="section-head"><h3>MCP servers</h3><button id="add-mcp" class="text-button" type="button"><i data-icon="plus"></i>Add</button></div>
       <p class="muted">Programs that give the agent more tools. They run with your permissions, so only add ones you trust.</p>
       <div id="mcp-list"></div>
@@ -159,6 +176,32 @@
         <div class="actions"><button type="button" class="text-button" data-cancel>Cancel</button><button class="solid" type="submit">Save</button></div>
       </form>
     </section>
+    <section data-part="commands" hidden>
+      <label class="switch"><span>Sandbox<small>Commands can only write to the project and the temporary folder, and have no network. It uses Codex's sandbox and is off with full access</small></span><input id="sandbox" type="checkbox"></label>
+    </section>
+    <section data-part="commands" hidden>
+      <div class="section-head"><h3>Hooks</h3></div>
+      <p class="muted">Your own commands, run in the project folder. They get HOMERIG_COMMAND or HOMERIG_FILE. One that fails before a command stops it. Chats with Codex do not use them.</p>
+      <div id="hooks"></div>
+      <form id="hook-form" class="fields">
+        <label>When<select name="event"><option value="beforeCommand">Before a command</option><option value="afterEdit">After an edit</option><option value="afterTurn">When the agent is done</option></select></label>
+        <label>Command<input name="command" required autocomplete="off" placeholder="npm run lint"></label>
+        <div class="actions"><button class="solid" type="submit">Add hook</button></div>
+      </form>
+    </section>
+    <section data-part="schedules" hidden>
+      <p class="muted">Tasks that start by themselves while HomeRig is open, with the model and mode you have picked. If one needs your permission, it waits for you.</p>
+      <div id="schedules"></div>
+      <form id="schedule-form" class="fields">
+        <label>Name<input name="name" required autocomplete="off" placeholder="Morning check"></label>
+        <label>Task<textarea name="prompt" rows="3" required placeholder="Run the tests and tell me what fails"></textarea></label>
+        <label>Project<select name="folder" required></select></label>
+        <label>Repeat<select name="repeat"><option value="daily">Every day</option><option value="every">Every few minutes</option></select></label>
+        <label>Time<input name="at" type="time" value="09:00"></label>
+        <label hidden>Minutes between runs<input name="minutes" type="number" min="1" value="60"></label>
+        <div class="actions"><button class="solid" type="submit">Add schedule</button></div>
+      </form>
+    </section>
   </dialog>
 
   <dialog id="info" aria-labelledby="info-title">
@@ -166,6 +209,6 @@
     <dl id="info-rows"></dl>
   </dialog>
 
-  <div id="toast" role="status" hidden></div>
+  <div id="toast" role="status" popover="manual"></div>
 </body>
 </html>

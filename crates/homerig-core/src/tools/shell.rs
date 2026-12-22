@@ -5,10 +5,13 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(windows)]
+use base64::prelude::{Engine as _, BASE64_STANDARD};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 
+use crate::codex::find_program;
 use crate::error::{Error, Result};
 use crate::workspace::without_verbatim;
 
@@ -28,8 +31,23 @@ pub fn shell_name() -> &'static str {
     if cfg!(windows) { "Windows PowerShell 5.1" } else { "sh" }
 }
 
+/// What a command is given besides its folder.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Surroundings<'a> {
+    pub env: &'a [(&'a str, &'a str)],
+    /// It can then only write to the project and the temporary folder, and
+    /// has no network.
+    pub sandboxed: bool,
+}
+
 pub async fn run(command: &str, folder: &Path, timeout: Duration, cancel: &CancellationToken) -> Result<CommandOutput> {
-    let mut child = shell(command)
+    run_in(command, folder, Surroundings::default(), timeout, cancel).await
+}
+
+pub async fn run_in(command: &str, folder: &Path, around: Surroundings<'_>, timeout: Duration, cancel: &CancellationToken) -> Result<CommandOutput> {
+    let mut command = if around.sandboxed { sandboxed(command)? } else { shell(command) };
+    let mut child = command
+        .envs(around.env.iter().copied())
         .current_dir(without_verbatim(folder))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -78,14 +96,36 @@ async fn collect(stream: Option<impl AsyncRead + Unpin>, output: Arc<Mutex<Vec<u
     }
 }
 
+/// Codex brings a sandbox that works on its own, without an account.
+fn sandboxed(command: &str) -> Result<Command> {
+    let codex = find_program("codex").ok_or_else(|| Error::tool("The sandbox comes with Codex, which is not installed. The user can turn the sandbox off in Settings, or run: npm install -g @openai/codex"))?;
+    let mut sandbox = Command::new(codex);
+    sandbox.args(["sandbox", "-c", "sandbox_mode=workspace-write", "--"]);
+    #[cfg(windows)]
+    {
+        // Encoded, because the text passes through a batch file on its way.
+        let bytes: Vec<u8> = script(command).encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let decoded = format!("Invoke-Expression ([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('{}')))", BASE64_STANDARD.encode(bytes));
+        sandbox.args(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &decoded]);
+        sandbox.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    sandbox.args(["sh", "-c", command]).process_group(0);
+    Ok(sandbox)
+}
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+fn script(command: &str) -> String {
+    format!("$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8\n{command}\nif ($null -ne $LASTEXITCODE) {{ exit $LASTEXITCODE }}")
+}
+
 #[cfg(windows)]
 fn shell(command: &str) -> Command {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let script = format!(
-        "$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8\n{command}\nif ($null -ne $LASTEXITCODE) {{ exit $LASTEXITCODE }}"
-    );
     let mut shell = Command::new("powershell.exe");
-    shell.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script]).creation_flags(CREATE_NO_WINDOW);
+    shell.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script(command)]).creation_flags(CREATE_NO_WINDOW);
     shell
 }
 
@@ -150,5 +190,26 @@ mod tests {
         let result = run("sleep 30", dir.path(), Duration::from_secs(60), &cancel).await;
         assert!(matches!(result, Err(Error::Cancelled)));
         assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "needs Codex to be installed"]
+    async fn the_sandbox_keeps_commands_in_the_project() {
+        let (inside, outside) = (project_folder(), project_folder());
+        let around = Surroundings { sandboxed: true, ..Surroundings::default() };
+        let target = outside.path().join("b.txt");
+        let command = format!("Set-Content a.txt 'one \"two\"'; Get-Content a.txt; Set-Content '{}' x; exit 4", target.display());
+        let result = run_in(&command, inside.path(), around, Duration::from_secs(40), &CancellationToken::new()).await.unwrap();
+        println!("{}", result.text);
+        assert!(result.text.contains("one \"two\"") && result.text.contains("denied") && !result.text.contains("CLIXML") && result.text.contains("(exit code 4)"));
+        assert!(!target.exists());
+    }
+
+    /// Next to the code, since the temporary folder is open to all.
+    #[cfg(windows)]
+    fn project_folder() -> tempfile::TempDir {
+        let home = std::env::var("USERPROFILE").unwrap();
+        tempfile::Builder::new().prefix("homerig-test-").tempdir_in(home).unwrap()
     }
 }

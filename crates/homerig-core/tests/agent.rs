@@ -10,6 +10,7 @@ use homerig_core::permission::Mode;
 use homerig_core::provider::{ChatRequest, OnUpdate, Provider};
 use homerig_core::reply::Reply;
 use homerig_core::session::{Session, SessionStore};
+use homerig_core::settings::{Hook, HookEvent};
 use homerig_core::types::{Message, Role, ToolCall};
 use homerig_core::workspace::Workspace;
 use homerig_core::{Error, Result};
@@ -19,6 +20,10 @@ use tokio_util::sync::CancellationToken;
 enum Step {
     Say(&'static str),
     Call(&'static str, Value),
+    /// Two calls in one answer.
+    Both([(&'static str, Value); 2]),
+    /// Answers only once as many requests as the barrier wants are waiting.
+    Together(Arc<tokio::sync::Barrier>, &'static str),
     /// Sends part of an answer, then waits until it is stopped.
     Hang(&'static str),
 }
@@ -38,6 +43,14 @@ impl Provider for Scripted {
             Step::Call(name, arguments) => {
                 let call = ToolCall { id: "call_0".into(), name: name.into(), arguments: arguments.to_string() };
                 Ok(Reply { tool_calls: vec![call], ..Reply::default() })
+            }
+            Step::Both(calls) => {
+                let calls = calls.into_iter().enumerate().map(|(i, (name, arguments))| ToolCall { id: format!("both_{i}"), name: name.into(), arguments: arguments.to_string() });
+                Ok(Reply { tool_calls: calls.collect(), ..Reply::default() })
+            }
+            Step::Together(barrier, text) => {
+                tokio::time::timeout(std::time::Duration::from_secs(5), barrier.wait()).await.expect("they do not work side by side");
+                Ok(Reply { content: text.into(), ..Reply::default() })
             }
             Step::Hang(text) => {
                 on_update(&Reply { content: text.into(), ..Reply::default() });
@@ -92,7 +105,7 @@ impl Rig {
     }
 
     async fn run(&mut self, text: &str, mode: Mode, context_tokens: u64, cancel: &CancellationToken) -> Result<()> {
-        let options = TurnOptions { model: "test".into(), mode, context_tokens, options: Default::default() };
+        let options = TurnOptions { model: "test".into(), mode, context_tokens, ..Default::default() };
         self.agent.run_turn(&mut self.session, text, Vec::new(), &options, cancel).await
     }
 
@@ -231,7 +244,7 @@ async fn compacting_on_request_keeps_the_chat_but_sends_less() {
     let mut steps: Vec<Step> = (0..6).map(|_| Step::Say("A long answer about the login page and what it does.")).collect();
     steps.push(Step::Say("We worked on the login page."));
     let mut rig = Rig::new(Decision::Once, steps);
-    let options = TurnOptions { model: "test".into(), mode: Mode::Ask, context_tokens: 32_768, options: Default::default() };
+    let options = TurnOptions { model: "test".into(), mode: Mode::Ask, context_tokens: 32_768, ..Default::default() };
     let cancel = CancellationToken::new();
     assert!(rig.agent.compact(&mut rig.session, &options, &cancel).await.unwrap_err().to_string().contains("too short"));
     for _ in 0..6 {
@@ -266,4 +279,31 @@ async fn the_model_can_ask_the_user() {
     rig.run("paint it", Mode::Full, 100_000, &CancellationToken::new()).await.unwrap();
     assert_eq!(rig.watcher.asked.lock().unwrap()[0].options, ["Red", "Blue"]);
     assert!(rig.session.messages.iter().any(|m| m.content == "The user answered: Blue"));
+}
+
+#[tokio::test]
+async fn helpers_work_side_by_side() {
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let both = Step::Both([("explore", json!({ "task": "a" })), ("explore", json!({ "task": "b" }))]);
+    let mut rig = Rig::new(Decision::No, vec![both, Step::Together(barrier.clone(), "found"), Step::Together(barrier, "found"), Step::Say("Done.")]);
+    rig.go(Mode::Ask).await.unwrap();
+    assert_eq!(rig.tool_results().iter().map(|m| m.content.as_str()).collect::<Vec<_>>(), ["found", "found"]);
+    let starts = rig.watcher.events.lock().unwrap().iter().filter(|e| matches!(e, Event::ToolStart { .. })).count();
+    assert_eq!(starts, 2, "each is announced once");
+}
+
+#[tokio::test]
+async fn hooks_can_stop_a_command_and_report_on_an_edit() {
+    let command = |text: &str| Step::Call("run_command", json!({ "command": text }));
+    let steps = vec![command("echo ran > ran.txt"), write("a.txt", "x"), Step::Say("Done.")];
+    let mut rig = Rig::new(Decision::Once, steps);
+    let name = |variable: &str| if cfg!(windows) { format!("$env:{variable}") } else { format!("${variable}") };
+    let hook = |event, variable: &str| Hook { event, command: format!("echo \"checked {}\"; exit 1", name(variable)) };
+    let hooks = vec![hook(HookEvent::BeforeCommand, "HOMERIG_COMMAND"), hook(HookEvent::AfterEdit, "HOMERIG_FILE")];
+    let options = TurnOptions { model: "test".into(), context_tokens: 32_768, hooks, ..Default::default() };
+    rig.agent.run_turn(&mut rig.session, "go", Vec::new(), &options, &CancellationToken::new()).await.unwrap();
+    assert_eq!((rig.file("ran.txt"), rig.file("a.txt")), (None, Some("x".into())));
+    let results = rig.tool_results();
+    assert!(results[0].is_error && results[0].content.contains("checked echo ran"), "{}", results[0].content);
+    assert!(!results[1].is_error && results[1].content.contains("checked a.txt"), "{}", results[1].content);
 }

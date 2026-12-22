@@ -6,11 +6,9 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use homerig_core::agent::{Agent, ApprovalRequest, Decision, Event, Observer, TurnOptions};
-use homerig_core::anthropic::AnthropicProvider;
 use homerig_core::codex_turn::CodexTurn;
-use homerig_core::context::DEFAULT_CONTEXT_TOKENS;
-use homerig_core::mcp::{ExternalTools, McpClient};
-use homerig_core::provider::{HttpProvider, Provider};
+use homerig_core::connect::{extra_tools, open_model};
+use homerig_core::mcp::ExternalTools;
 use homerig_core::session::Session;
 use homerig_core::settings::{Connection, ConnectionKind, ModelChoice, Settings};
 use homerig_core::Error;
@@ -19,14 +17,11 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::accounts::codex;
-use crate::keys;
 use crate::render::markdown;
 use crate::state::{AppState, Pending, Running};
 use crate::view::{Envelope, Update};
 
 const REDRAW: Duration = Duration::from_millis(33);
-/// Used when an online service does not say how much fits.
-const ONLINE_CONTEXT_TOKENS: u64 = 128_000;
 
 struct WindowObserver {
     app: AppHandle,
@@ -80,29 +75,6 @@ impl Observer for WindowObserver {
         // The sender only disappears when the chat is stopped.
         wait.await.unwrap_or(Decision::No)
     }
-}
-
-pub fn server(connection: &Connection) -> Result<HttpProvider, String> {
-    let server = HttpProvider::new(&connection.base_url, keys::read(&connection.id)?).map_err(|e| e.to_string())?;
-    Ok(if connection.kind == ConnectionKind::Local { server } else { server.online() })
-}
-
-pub fn claude(connection: &Connection) -> Result<AnthropicProvider, String> {
-    AnthropicProvider::new(&connection.base_url, keys::read(&connection.id)?).map_err(|e| e.to_string())
-}
-
-/// Gets the model ready. Returns it with the context size it reports.
-async fn model(connection: &Connection, model: &str) -> homerig_core::Result<(Arc<dyn Provider>, Option<u64>)> {
-    if connection.kind == ConnectionKind::Anthropic {
-        let provider = claude(connection).map_err(Error::Tool)?;
-        let known = provider.models().await?.into_iter().find(|m| m.id == model);
-        return Ok((Arc::new(provider), known.and_then(|m| m.context_tokens).or(Some(ONLINE_CONTEXT_TOKENS))));
-    }
-    let provider = server(connection).map_err(Error::Tool)?;
-    provider.ensure_loaded(model).await?;
-    let reported = provider.context_tokens(model).await;
-    let is_local = connection.kind == ConnectionKind::Local;
-    Ok((Arc::new(provider), reported.or((!is_local).then_some(ONLINE_CONTEXT_TOKENS))))
 }
 
 /// What a chat is started for.
@@ -165,9 +137,9 @@ async fn run(
         return turn.run(&mut session, &text, images, &cancel).await;
     }
     let prepare = async {
-        let (provider, reported) = model(&connection, &choice.model).await?;
+        let (provider, context_tokens) = open_model(&connection, &choice.model).await?;
         let external = external_tools(&state, &settings, &observer).await;
-        Ok::<_, Error>((provider, connection.context_tokens.or(reported).unwrap_or(DEFAULT_CONTEXT_TOKENS), external))
+        Ok::<_, Error>((provider, context_tokens, external))
     };
     let prepared = tokio::select! {
         biased;
@@ -192,7 +164,14 @@ async fn run(
         store: state.store.clone(),
         home: Some(state.home.clone()),
     };
-    let options = TurnOptions { model: choice.model, mode: settings.mode, context_tokens, options: settings.options };
+    let options = TurnOptions {
+        model: choice.model,
+        mode: settings.mode,
+        context_tokens,
+        options: settings.options,
+        hooks: settings.hooks,
+        sandbox: settings.sandbox,
+    };
     match work {
         Work::Message(text, images) => agent.run_turn(&mut session, &text, images, &options, &cancel).await,
         Work::Compact => agent.compact(&mut session, &options, &cancel).await,
@@ -204,13 +183,8 @@ async fn external_tools(state: &AppState, settings: &Settings, observer: &Window
     if let Some(tools) = &*started {
         return tools.clone();
     }
-    let mut tools: Vec<Arc<dyn ExternalTools>> = Vec::new();
-    for server in &settings.mcp_servers {
-        match McpClient::start(server).await {
-            Ok(client) => tools.push(Arc::new(client)),
-            Err(error) => observer.event(Event::Notice { text: error.to_string() }),
-        }
-    }
+    let (tools, problems) = extra_tools(settings, &state.home).await;
+    problems.into_iter().for_each(|text| observer.event(Event::Notice { text }));
     *started = Some(tools.clone());
     tools
 }

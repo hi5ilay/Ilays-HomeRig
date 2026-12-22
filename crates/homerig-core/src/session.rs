@@ -12,8 +12,10 @@ use crate::tools::files::{write_atomically, FileChange};
 use crate::tools::PlanItem;
 use crate::types::{Message, Role, Usage};
 use crate::workspace::Workspace;
+use crate::worktree::Worktree;
 
 const TITLE_CHARS: usize = 60;
+const NEW_TITLE: &str = "New chat";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +61,12 @@ pub struct Session {
     /// The matching chat inside Codex, once Codex has worked on this one.
     #[serde(default)]
     pub codex_thread: Option<String>,
+    /// Set when `workspace` is a copy made for this chat: the project it
+    /// belongs to, and the branch in the copy.
+    #[serde(default)]
+    pub project: Option<PathBuf>,
+    #[serde(default)]
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +75,10 @@ pub struct SessionInfo {
     pub id: String,
     pub title: String,
     pub workspace: PathBuf,
+    #[serde(default)]
+    pub project: Option<PathBuf>,
+    #[serde(default)]
+    pub branch: Option<String>,
     pub updated_ms: u64,
 }
 
@@ -75,7 +87,7 @@ impl Session {
         let now = now_ms();
         Self {
             id: uuid::Uuid::new_v4().to_string(),
-            title: "New chat".into(),
+            title: NEW_TITLE.into(),
             workspace: workspace.to_path_buf(),
             created_ms: now,
             updated_ms: now,
@@ -91,7 +103,14 @@ impl Session {
             trimmed_upto: 0,
             note: None,
             codex_thread: None,
+            project: None,
+            branch: None,
         }
+    }
+
+    /// A chat that works in a copy of `project`.
+    pub fn in_worktree(project: &Path, copy: Worktree) -> Self {
+        Self { project: Some(project.to_path_buf()), branch: Some(copy.branch), ..Self::new(&copy.folder) }
     }
 
     pub fn info(&self) -> SessionInfo {
@@ -99,12 +118,14 @@ impl Session {
             id: self.id.clone(),
             title: self.title.clone(),
             workspace: self.workspace.clone(),
+            project: self.project.clone(),
+            branch: self.branch.clone(),
             updated_ms: self.updated_ms,
         }
     }
 
     pub fn begin_turn(&mut self, text: &str, images: Vec<PathBuf>) {
-        if self.messages.is_empty() {
+        if self.messages.is_empty() && self.title == NEW_TITLE {
             let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
             let short: String = line.chars().take(TITLE_CHARS).collect();
             self.title = if short.len() < line.len() { format!("{short}…") } else { short };

@@ -24,6 +24,14 @@ struct Terminal {
 pub struct Terminals(Mutex<HashMap<String, Terminal>>);
 
 impl Terminals {
+    /// Nothing that was started here stays behind when HomeRig closes.
+    pub fn close_all(&self) {
+        for (_, mut terminal) in self.all().drain() {
+            // It may have ended already.
+            let _ = terminal.killer.kill();
+        }
+    }
+
     fn all(&self) -> MutexGuard<'_, HashMap<String, Terminal>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }

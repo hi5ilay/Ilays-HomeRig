@@ -51,7 +51,8 @@ pub fn judge(mode: Mode, action: &Action, grants: &Grants) -> Verdict {
         Action::Change(change) => judge_change(mode, &change.path, grants),
         Action::Command { command, .. } => judge_command(mode, command, grants),
         Action::External { name, .. } => match mode {
-            Mode::Plan => refuse_in_plan(),
+            // Reading the web changes nothing, but it is still asked about.
+            Mode::Plan if !name.starts_with("web_") => refuse_in_plan(),
             _ if grants.external_tools.contains(name) => Verdict::Allow,
             _ => Verdict::Ask(None),
         },

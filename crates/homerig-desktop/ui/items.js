@@ -15,12 +15,27 @@ const TOOLS = {
   explore: ["Exploring", "Explored", "search", "search"],
   ask_user: ["Asking", "Asked", "question", null],
   web_search: ["Searching the web for", "Searched the web for", "globe", "search"],
+  web_fetch: ["Reading", "Read", "globe", "page"],
+  browser_open: ["Opening", "Opened", "globe", "page"],
+  browser_read: ["Reading the page", "Read the page", "globe", null],
+  browser_click: ["Clicking on the page", "Clicked on the page", "globe", null],
+  browser_type: ["Typing on the page", "Typed on the page", "globe", null],
   use_skill: ["Loading skill", "Used skill", "spark", null],
 };
-const COUNTS = [["edit", "edited", "file"], ["file", "read", "file"], ["folder", "looked in", "folder"], ["search", "ran", "search"], ["command", "ran", "command"], ["other", "used", "other tool"]];
+const COUNTS = [["edit", "edited", "file"], ["file", "read", "file"], ["folder", "looked in", "folder"], ["page", "opened", "web page"], ["search", "ran", "search"], ["command", "ran", "command"], ["other", "used", "other tool"]];
 const QUESTIONS = {
   edit: "Allow this edit?", command: "Run this command?",
   secret: "Let the model read this file?", external: "Use this tool?",
+};
+
+/** Tools of HomeRig that come from outside: a question and what to show. */
+const EXTERNAL = {
+  web_fetch: ["Read this web page?", ({ url }) => ({ subject: url, detail: null })],
+  web_search: ["Search the web for this?", ({ query }) => ({ subject: query, detail: null })],
+  browser_open: ["Open this page in the browser?", ({ url }) => ({ subject: url, detail: null })],
+  browser_read: ["Read the page in the browser?", () => ({ subject: "The page that is open", detail: null })],
+  browser_click: ["Click on the page?", ({ element }) => ({ subject: `Item ${element} of the open page`, detail: null })],
+  browser_type: ["Type this on the page?", ({ element, text }) => ({ subject: text, detail: `Into item ${element} of the open page` })],
 };
 
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : noun.endsWith("ch") ? "es" : "s"}`;
@@ -135,6 +150,8 @@ function questionView(request, decide) {
 
 export function approvalView(request, decide) {
   if (request.kind === "question") return questionView(request, decide);
+  const plain = request.kind === "external" && EXTERNAL[request.subject];
+  if (plain) return approvalView({ ...request, kind: "named", title: plain[0], ...plain[1](JSON.parse(request.detail ?? "{}")) }, decide);
   const answers = [
     button("Don't allow", () => answer("no")),
     !request.warning && button(request.kind === "edit" ? "Allow all edits in this chat" : "Always allow in this chat", () => answer("chat")),
@@ -146,7 +163,7 @@ export function approvalView(request, decide) {
   };
   const isEdit = request.kind === "edit";
   return [
-    el("div", { class: "ask", text: isEdit ? `Allow this edit to ${request.subject}?` : QUESTIONS[request.kind] }),
+    el("div", { class: "ask", text: isEdit ? `Allow this edit to ${request.subject}?` : request.title ?? QUESTIONS[request.kind] }),
     request.warning && el("div", { class: "warning", text: request.warning }),
     !isEdit && el("pre", { text: request.subject }),
     request.detail && (isEdit ? diffView(request.detail) : el("pre", { text: request.detail })),

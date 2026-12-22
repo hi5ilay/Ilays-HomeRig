@@ -2,6 +2,7 @@
 
 import { el } from "./dom.js";
 import { editedCard, Steps, userItem } from "./items.js";
+import { answerTools } from "./voice.js";
 
 export class Timeline {
   constructor(container, review) {
@@ -28,6 +29,7 @@ export class Timeline {
 
   user(text, images) {
     this.endTurn();
+    this.container.querySelector(".answer-tools")?.remove();
     this.add(userItem(text, images));
   }
 
@@ -71,6 +73,9 @@ export class Timeline {
   endTurn() {
     this.endSteps();
     [this.body, this.thought] = [null, null];
+    this.container.querySelector(".answer-tools")?.remove();
+    const last = this.container.lastElementChild;
+    if (last?.classList.contains("body")) this.add(answerTools(last));
     if (this.edited.size) this.add(editedCard(this.edited, this.review));
     this.edited = new Map();
   }

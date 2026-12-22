@@ -10,6 +10,8 @@ use serde_json::Value;
 use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
 
 use crate::error::{Error, Result};
+#[cfg(windows)]
+use crate::gpu_counters::GpuCounters;
 
 /// Where LibreHardwareMonitor's own web server listens. Windows gives apps
 /// no real processor temperature, so it is read from there.
@@ -66,6 +68,8 @@ pub struct HardwareMonitor {
     disks: Disks,
     last: Instant,
     nvidia: Option<Nvml>,
+    #[cfg(windows)]
+    others: Option<GpuCounters>,
 }
 
 impl HardwareMonitor {
@@ -78,6 +82,8 @@ impl HardwareMonitor {
             last: Instant::now(),
             // Fails on computers without an NVIDIA card, which is fine.
             nvidia: Nvml::init().ok(),
+            #[cfg(windows)]
+            others: GpuCounters::open(false),
         })
     }
 
@@ -88,6 +94,7 @@ impl HardwareMonitor {
         self.disks.refresh(true);
         let seconds = self.last.elapsed().as_secs_f64().max(0.001);
         self.last = Instant::now();
+        let gpus = self.gpus();
         let cpus = self.system.cpus();
         Hardware {
             cpu_name: cpus.first().map(|c| c.brand().trim().to_string()).unwrap_or_default(),
@@ -95,7 +102,7 @@ impl HardwareMonitor {
             cpu_percent: self.system.global_cpu_usage(),
             memory_used: self.system.used_memory(),
             memory_total: self.system.total_memory(),
-            gpus: self.nvidia.as_ref().map(gpus).unwrap_or_default(),
+            gpus,
             drives: self.disks.iter().map(|disk| Drive {
                 name: disk.mount_point().display().to_string(),
                 read_per_second: disk.usage().read_bytes as f64 / seconds,
@@ -105,6 +112,16 @@ impl HardwareMonitor {
             }).collect(),
             sensors: Sensors::default(),
         }
+    }
+
+    fn gpus(&mut self) -> Vec<Gpu> {
+        #[allow(unused_mut)]
+        let mut all = self.nvidia.as_ref().map(gpus).unwrap_or_default();
+        #[cfg(windows)]
+        all.extend(self.others.as_mut().map(GpuCounters::sample).unwrap_or_default());
+        // The strongest card first; it is the one that runs models.
+        all.sort_by_key(|gpu| std::cmp::Reverse(gpu.memory_total));
+        all
     }
 }
 

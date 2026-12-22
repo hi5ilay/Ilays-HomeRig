@@ -1,7 +1,7 @@
 // Projects and their chats.
 
 import * as chat from "./chat.js";
-import { $, button, call, el, folderName, icon } from "./dom.js";
+import { $, button, call, el, folderName, icon, toast } from "./dom.js";
 import { menuItem, openMenu } from "./menu.js";
 
 let app = {};
@@ -47,7 +47,7 @@ export function draw() {
 }
 
 function drawProject(folder) {
-  const chats = sessions.filter((session) => session.workspace === folder);
+  const chats = sessions.filter((session) => (session.project ?? session.workspace) === folder);
   const isOpen = !closed.has(folder);
   const toggle = () => {
     if (isOpen) closed.add(folder);
@@ -79,7 +79,7 @@ function drawSession(session) {
   const remove = button("", (event) => deleteChat(event.currentTarget, session.id), { class: "delete", "aria-label": `Delete ${session.title}` });
   remove.append(icon("close"));
   return el("div", { class: classes.filter(Boolean).join(" ") },
-    button(session.title, () => app.openChat(session.id), { class: "open", title: session.title }),
+    button(session.title, () => app.openChat(session.id), { class: "open", title: session.branch ? `${session.title}, on ${session.branch}` : session.title }),
     el("span", { class: "age", text: isRunning ? "" : age(session.updatedMs) }), !isRunning && remove);
 }
 
@@ -89,6 +89,8 @@ async function deleteChat(target, id) {
     target.textContent = "Delete?";
     return;
   }
-  if ((await call("delete_session", { id })) !== undefined && id === chat.currentId()) app.newChat();
+  const note = await call("delete_session", { id });
+  if (note) toast(note);
+  if (note !== undefined && id === chat.currentId()) app.newChat();
   await refresh();
 }

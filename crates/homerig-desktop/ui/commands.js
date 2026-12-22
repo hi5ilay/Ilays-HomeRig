@@ -6,6 +6,7 @@ import { $, call, toast } from "./dom.js";
 import { showInfo } from "./info.js";
 import * as settingsView from "./settings.js";
 import * as shell from "./shell.js";
+import * as voice from "./voice.js";
 
 let app = {};
 export const setup = (options) => { app = options; };
@@ -31,6 +32,13 @@ const COMMANDS = {
   claude: { does: "Open Claude Code with your Claude plan", run: () => shell.open("claude") },
   codex: { does: "Open the Codex app's own screen", run: () => shell.open("codex") },
   connect: { does: "Connect PolyStrata, a subscription or an API key", run: () => settingsView.openSettings() },
+  voice: { does: "Type with your voice", run: () => voice.dictate() },
+  speak: { does: "Read the last answer aloud, or stop reading", run: () => voice.speak([...document.querySelectorAll("#items .body")].pop()) },
+  separate: { does: "Start a chat in its own copy of the project", run: () => app.newSeparateChat() },
+  web: { does: "Set up web search and the browser", run: () => settingsView.openSettings("tools") },
+  hooks: { does: "Run your own commands along with the agent", run: () => settingsView.openSettings("commands") },
+  sandbox: { does: "Keep commands inside the project", run: () => settingsView.openSettings("commands") },
+  schedule: { does: "Start tasks at set times", run: () => settingsView.openSettings("schedules") },
   settings: { does: "Set up models, answers and MCP servers", run: () => settingsView.openSettings() },
   mcp: { does: "Add tools from MCP servers", run: () => settingsView.openMcp() },
   help: { does: "List every command", run: help },

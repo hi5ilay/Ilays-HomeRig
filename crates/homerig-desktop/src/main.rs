@@ -1,8 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accounts;
+mod automation;
 mod commands;
-mod keys;
 mod monitor;
 mod polystrata;
 mod projects;
@@ -12,10 +12,8 @@ mod state;
 mod terminal;
 mod view;
 
-use std::path::PathBuf;
-
-use homerig_core::settings::Settings;
-use tauri::Manager;
+use homerig_core::settings::{home_folder, Settings};
+use tauri::{Manager, RunEvent};
 
 use state::AppState;
 
@@ -24,12 +22,10 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let home = match std::env::var_os("HOMERIG_HOME") {
-                Some(folder) => PathBuf::from(folder),
-                None => app.path().app_data_dir()?,
-            };
+            let home = home_folder().ok_or("The folder for HomeRig's data was not found.")?;
             let settings = Settings::load(&home)?;
             app.manage(AppState::new(home, settings));
+            tauri::async_runtime::spawn(automation::watch_schedules(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -50,6 +46,12 @@ fn main() {
             projects::suggest,
             monitor::hardware,
             monitor::engine,
+            automation::save_web,
+            automation::save_hooks,
+            automation::set_sandbox,
+            automation::save_schedules,
+            automation::run_schedule,
+            automation::dictate,
             accounts::codex_account,
             accounts::codex_sign_in,
             accounts::usage,
@@ -72,6 +74,13 @@ fn main() {
             commands::undo,
             commands::open_link,
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to start HomeRig");
+        .build(tauri::generate_context!())
+        .expect("failed to start HomeRig")
+        .run(|app, event| {
+            if matches!(event, RunEvent::Exit) {
+                let state = app.state::<AppState>();
+                state.terminals.close_all();
+                tauri::async_runtime::block_on(state.close_external());
+            }
+        });
 }
