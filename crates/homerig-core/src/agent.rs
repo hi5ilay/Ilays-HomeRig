@@ -1,0 +1,398 @@
+//! The loop: ask the model, run the tools it calls, repeat until it answers.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde::Serialize;
+use tokio_util::sync::CancellationToken;
+
+use crate::context::{self, estimate_tokens};
+use crate::error::{Error, Result};
+use crate::instructions::{find_skills, system_prompt};
+use crate::mcp::ExternalTools;
+use crate::permission::{self, Mode, Verdict};
+use crate::provider::{ChatRequest, Provider};
+use crate::reply::Reply;
+use crate::session::{now_ms, RecordedChange, Session, SessionStore};
+use crate::tools::{self, files, shell, Action, PlanItem, ToolContext};
+use crate::types::{Message, ToolCall, ToolSpec};
+use crate::workspace::Workspace;
+
+const MAX_STEPS: usize = 80;
+const MAX_NESTED_STEPS: usize = 20;
+/// The same call this many times in a row means the model is stuck.
+const REPEAT_WARNING: usize = 3;
+const REPEAT_STOP: usize = 5;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Event {
+    /// The answer so far, sent each time more of it arrives.
+    Reply { content: String, reasoning: String },
+    /// The answer is complete.
+    ReplyDone { content: String, reasoning: String },
+    ToolStart { id: String, name: String, summary: String },
+    ToolEnd { id: String, output: String, is_error: bool, path: Option<String>, diff: Option<String> },
+    Plan { steps: Vec<PlanItem> },
+    Context { used: u64, limit: u64 },
+    Notice { text: String },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRequest {
+    pub call_id: String,
+    pub kind: &'static str,
+    /// The command, path or tool name.
+    pub subject: String,
+    /// The diff or arguments, when there are any.
+    pub detail: Option<String>,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    Once,
+    ForThisChat,
+    No,
+}
+
+#[async_trait]
+pub trait Observer: Send + Sync {
+    fn event(&self, event: Event);
+    async fn approve(&self, request: ApprovalRequest) -> Decision;
+}
+
+pub struct Agent {
+    pub provider: Arc<dyn Provider>,
+    pub observer: Arc<dyn Observer>,
+    pub external: Vec<Arc<dyn ExternalTools>>,
+    pub store: SessionStore,
+    pub home: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TurnOptions {
+    pub model: String,
+    pub mode: Mode,
+    pub context_tokens: u64,
+}
+
+struct Turn<'a> {
+    options: &'a TurnOptions,
+    cancel: &'a CancellationToken,
+    tools: Vec<ToolSpec>,
+    context: ToolContext,
+    system: String,
+    nested: bool,
+}
+
+struct Outcome {
+    output: String,
+    is_error: bool,
+    change: Option<files::FileChange>,
+}
+
+impl Outcome {
+    fn ok(output: impl Into<String>) -> Self {
+        Self { output: output.into(), is_error: false, change: None }
+    }
+
+    fn error(output: impl Into<String>) -> Self {
+        Self { output: output.into(), is_error: true, change: None }
+    }
+}
+
+impl Agent {
+    /// Runs one turn. The session is left in a state that can be continued,
+    /// also when this returns an error.
+    pub async fn run_turn(&self, session: &mut Session, text: &str, options: &TurnOptions, cancel: &CancellationToken) -> Result<()> {
+        session.begin_turn(text);
+        self.save(session);
+        let result = self.run_steps(session, options, cancel, false).await;
+        let reason = if matches!(result, Err(Error::Cancelled)) { "Stopped by the user." } else { "This did not run because of an error." };
+        session.close_open_calls(reason);
+        self.save(session);
+        result
+    }
+
+    async fn run_steps(&self, session: &mut Session, options: &TurnOptions, cancel: &CancellationToken, nested: bool) -> Result<()> {
+        let mut turn = self.prepare_turn(session, options, cancel, nested)?;
+        let steps = if nested { MAX_NESTED_STEPS } else { MAX_STEPS };
+        for _ in 0..steps {
+            self.make_room(session, &turn).await?;
+            let reply = self.ask(session, &turn).await?;
+            if reply.tool_calls.is_empty() {
+                if reply.finish_reason.as_deref() == Some("length") {
+                    self.notice(&turn, "The model reached its length limit, so the answer may be cut off.");
+                }
+                return Ok(());
+            }
+            for call in &reply.tool_calls {
+                if cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                self.handle_call(session, &mut turn, call).await?;
+            }
+        }
+        self.notice(&turn, "Paused after many steps. Send a message to go on.");
+        Ok(())
+    }
+
+    fn prepare_turn<'a>(&self, session: &Session, options: &'a TurnOptions, cancel: &'a CancellationToken, nested: bool) -> Result<Turn<'a>> {
+        let workspace = Workspace::open(&session.workspace)?;
+        let skills = find_skills(&workspace, self.home.as_deref());
+        let external: Vec<ToolSpec> = self.external.iter().filter(|_| !nested).flat_map(|e| e.specs().to_vec()).collect();
+        let mode = if nested { Mode::Plan } else { options.mode };
+        let system = if nested {
+            system_prompt(&workspace, Mode::Ask, &[]) + "\n\nYou are a helper. Only look; you cannot change anything. Answer with your findings, including file paths and line numbers."
+        } else {
+            system_prompt(&workspace, mode, &skills)
+        };
+        let context = ToolContext {
+            external: external.iter().map(|t| t.name.clone()).collect(),
+            read_files: session.read_files.clone(),
+            workspace,
+            skills,
+        };
+        let tools = tools::specs(!context.skills.is_empty(), nested).into_iter().chain(external).collect();
+        Ok(Turn { options, cancel, tools, context, system, nested })
+    }
+
+    async fn ask(&self, session: &mut Session, turn: &Turn<'_>) -> Result<Reply> {
+        let messages = context::view(session, &turn.system);
+        let request = ChatRequest { model: &turn.options.model, messages: &messages, tools: &turn.tools };
+        let mut partial = Reply::default();
+        let mut on_update = |reply: &Reply| {
+            partial.clone_from(reply);
+            self.emit(turn, || Event::Reply { content: reply.content.clone(), reasoning: reply.reasoning.clone() });
+        };
+        let result = self.provider.chat(request, &mut on_update, turn.cancel).await;
+        let reply = match result {
+            Ok(reply) => with_unique_ids(session, reply),
+            Err(error) => {
+                if !partial.content.is_empty() {
+                    self.emit(turn, || Event::ReplyDone { content: partial.content.clone(), reasoning: partial.reasoning.clone() });
+                    session.messages.push(Message { reasoning: partial.reasoning, ..Message::assistant(partial.content) });
+                }
+                return Err(error);
+            }
+        };
+        self.emit(turn, || Event::ReplyDone { content: reply.content.clone(), reasoning: reply.reasoning.clone() });
+        session.messages.push(Message {
+            reasoning: reply.reasoning.clone(),
+            tool_calls: reply.tool_calls.clone(),
+            ..Message::assistant(reply.content.clone())
+        });
+        if let Some(usage) = reply.usage {
+            session.usage = usage;
+        }
+        let used = reply.usage.map_or_else(|| estimate_tokens(&messages, &turn.tools), |u| u.prompt_tokens + u.completion_tokens);
+        self.emit(turn, || Event::Context { used, limit: turn.options.context_tokens });
+        self.save_turn(session, turn);
+        Ok(reply)
+    }
+
+    async fn handle_call(&self, session: &mut Session, turn: &mut Turn<'_>, call: &ToolCall) -> Result<()> {
+        self.emit(turn, || Event::ToolStart { id: call.id.clone(), name: call.name.clone(), summary: tools::summary(call) });
+        let repeats = repeated(session, call);
+        let outcome = if repeats >= REPEAT_WARNING {
+            Ok(Outcome::error("You made this exact call several times in a row. Its result will not change. Try something else, or tell the user what is blocking you."))
+        } else {
+            self.run_call(session, turn, call).await
+        };
+        let outcome = match outcome {
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(error) => Outcome::error(error.to_string()),
+            Ok(outcome) => outcome,
+        };
+        let output = tools::shorten(&outcome.output);
+        self.emit(turn, || Event::ToolEnd {
+            id: call.id.clone(),
+            output: output.clone(),
+            is_error: outcome.is_error,
+            path: outcome.change.as_ref().map(|c| c.path.clone()),
+            diff: outcome.change.as_ref().map(files::FileChange::diff),
+        });
+        session.messages.push(Message::tool_result(&call.id, output, outcome.is_error));
+        if let Some(change) = outcome.change {
+            session.changes.push(RecordedChange { turn: session.turn, call_id: call.id.clone(), change });
+        }
+        self.save_turn(session, turn);
+        if repeats >= REPEAT_STOP {
+            return Err(Error::tool("Stopped, because the model kept repeating the same step. Try wording the task differently."));
+        }
+        Ok(())
+    }
+
+    async fn run_call(&self, session: &mut Session, turn: &mut Turn<'_>, call: &ToolCall) -> Result<Outcome> {
+        if !turn.tools.iter().any(|t| t.name == call.name) {
+            return Ok(Outcome::error(format!("There is no tool called {}", call.name)));
+        }
+        let (context, owned) = (turn.context.clone(), call.clone());
+        let action = tokio::task::spawn_blocking(move || tools::prepare(&context, &owned)).await;
+        let action = action.map_err(|e| Error::tool(format!("The tool crashed: {e}")))??;
+        let mode = if turn.nested { Mode::Plan } else { turn.options.mode };
+        match permission::judge(mode, &action, &session.grants) {
+            Verdict::Allow => {}
+            Verdict::Refuse(reason) => return Ok(Outcome::error(reason)),
+            Verdict::Ask(_) if turn.nested => return Ok(Outcome::error("A helper cannot do this.")),
+            Verdict::Ask(warning) => match self.ask_user(turn, call, &action, warning).await? {
+                Decision::Once => {}
+                Decision::ForThisChat => session.grants = permission::grant(&session.grants, &action),
+                Decision::No => return Ok(Outcome::error("The user said no to this. Do not try it another way; ask what they want instead.")),
+            },
+        }
+        let outcome = self.perform(session, turn, action).await?;
+        if call.name == "read_file" || outcome.change.is_some() {
+            remember_file(session, turn, call);
+        }
+        Ok(outcome)
+    }
+
+    async fn ask_user(&self, turn: &Turn<'_>, call: &ToolCall, action: &Action, warning: Option<String>) -> Result<Decision> {
+        let (kind, subject, detail) = match action {
+            Action::Change(change) => ("edit", change.path.clone(), Some(change.diff())),
+            Action::Command { command, .. } => ("command", command.clone(), None),
+            Action::SecretRead { path, .. } => ("secret", path.clone(), None),
+            Action::External { name, arguments } => ("external", name.clone(), serde_json::to_string_pretty(arguments).ok()),
+            Action::Done(_) | Action::Plan(_) | Action::Explore(_) => return Ok(Decision::Once),
+        };
+        let request = ApprovalRequest { call_id: call.id.clone(), kind, subject, detail, warning };
+        tokio::select! {
+            biased;
+            _ = turn.cancel.cancelled() => Err(Error::Cancelled),
+            decision = self.observer.approve(request) => Ok(decision),
+        }
+    }
+
+    async fn perform(&self, session: &mut Session, turn: &Turn<'_>, action: Action) -> Result<Outcome> {
+        let workspace = &turn.context.workspace;
+        match action {
+            Action::Done(output) => Ok(Outcome::ok(output)),
+            Action::SecretRead { path, start, count } => files::read_file(workspace, &path, start, count).map(Outcome::ok),
+            Action::Change(change) => {
+                change.apply(workspace)?;
+                let done = if change.before.is_some() { "Changed" } else { "Created" };
+                Ok(Outcome { change: Some(change.clone()), ..Outcome::ok(format!("{done} {}", change.path)) })
+            }
+            Action::Command { command, timeout_secs } => {
+                let result = shell::run(&command, workspace.root(), Duration::from_secs(timeout_secs), turn.cancel).await?;
+                Ok(Outcome { is_error: !result.succeeded, ..Outcome::ok(result.text) })
+            }
+            Action::Plan(steps) => {
+                session.plan = steps.clone();
+                self.emit(turn, || Event::Plan { steps });
+                Ok(Outcome::ok("The plan is shown to the user."))
+            }
+            Action::Explore(task) => self.explore(session, turn, &task).await,
+            Action::External { name, arguments } => {
+                let owner = self.external.iter().find(|e| e.specs().iter().any(|s| s.name == name));
+                let owner = owner.ok_or_else(|| Error::tool(format!("There is no tool called {name}")))?;
+                let result = tokio::select! {
+                    biased;
+                    _ = turn.cancel.cancelled() => return Err(Error::Cancelled),
+                    result = owner.call(&name, &arguments) => result?,
+                };
+                Ok(Outcome { is_error: result.is_error, ..Outcome::ok(result.text) })
+            }
+        }
+    }
+
+    /// A helper with an empty chat of its own, so that a broad search does
+    /// not fill up the main one.
+    async fn explore(&self, session: &Session, turn: &Turn<'_>, task: &str) -> Result<Outcome> {
+        let mut helper = Session::new(&session.workspace);
+        helper.begin_turn(task);
+        Box::pin(self.run_steps(&mut helper, turn.options, turn.cancel, true)).await?;
+        let answer = helper.messages.iter().rev().map(|m| &m.content).find(|c| !c.trim().is_empty());
+        Ok(Outcome::ok(answer.cloned().unwrap_or_else(|| "The helper found nothing.".into())))
+    }
+
+    /// Shortens what the model is sent once it fills most of the context:
+    /// first old tool output, then a summary of the older messages.
+    async fn make_room(&self, session: &mut Session, turn: &Turn<'_>) -> Result<()> {
+        let limit = turn.options.context_tokens;
+        let size = |session: &Session| estimate_tokens(&context::view(session, &turn.system), &turn.tools);
+        if size(session) <= limit * 7 / 10 {
+            return Ok(());
+        }
+        if let Some(upto) = context::next_trim(session) {
+            session.trimmed_upto = upto;
+        }
+        if size(session) <= limit * 6 / 10 {
+            return Ok(());
+        }
+        let Some(upto) = context::next_summary(session) else { return Ok(()) };
+        self.notice(turn, "The chat is getting long, so the older part is being summarized for the model.");
+        let transcript = context::transcript(session, upto, limit as usize * 3 / 2);
+        let messages = [
+            Message::system("You summarize a coding session so that the work can go on without the full text."),
+            Message::user(format!("{transcript}\n\n---\nSummarize the above in at most 400 words. Keep: what the user asked for, in their words; decisions; files changed and how; what was tested; what is left to do.")),
+        ];
+        let request = ChatRequest { model: &turn.options.model, messages: &messages, tools: &[] };
+        let reply = self.provider.chat(request, &mut |_| {}, turn.cancel).await?;
+        if reply.content.trim().is_empty() {
+            return Ok(());
+        }
+        session.summary = Some(reply.content);
+        session.summarized_upto = upto;
+        Ok(())
+    }
+
+    fn emit(&self, turn: &Turn<'_>, event: impl FnOnce() -> Event) {
+        if !turn.nested {
+            self.observer.event(event());
+        }
+    }
+
+    fn notice(&self, turn: &Turn<'_>, text: &str) {
+        self.emit(turn, || Event::Notice { text: text.into() });
+    }
+
+    fn save_turn(&self, session: &mut Session, turn: &Turn<'_>) {
+        if !turn.nested {
+            self.save(session);
+        }
+    }
+
+    fn save(&self, session: &mut Session) {
+        session.updated_ms = now_ms();
+        if let Err(error) = self.store.save(session) {
+            self.observer.event(Event::Notice { text: format!("This chat could not be saved. {error}") });
+        }
+    }
+}
+
+fn remember_file(session: &mut Session, turn: &mut Turn<'_>, call: &ToolCall) {
+    let arguments: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+    let path = arguments["path"].as_str().and_then(|p| turn.context.workspace.resolve(p).ok());
+    if let Some(path) = path {
+        let shown = turn.context.workspace.display(&path);
+        turn.context.read_files.insert(shown.clone());
+        session.read_files.insert(shown);
+    }
+}
+
+/// Some servers number their calls from zero in every reply. Results are
+/// matched to calls by id, so an id that was used before gets a new one.
+fn with_unique_ids(session: &Session, mut reply: Reply) -> Reply {
+    let mut used: BTreeSet<String> = session.messages.iter().flat_map(|m| &m.tool_calls).map(|c| c.id.clone()).collect();
+    for call in &mut reply.tool_calls {
+        if !used.insert(call.id.clone()) {
+            call.id = format!("call_{}", uuid::Uuid::new_v4().simple());
+        }
+    }
+    reply
+}
+
+/// How many times in a row, up to now, the model made this same call.
+fn repeated(session: &Session, call: &ToolCall) -> usize {
+    let start = session.messages.iter().rposition(|m| m.role == crate::types::Role::User).unwrap_or(0);
+    let calls = session.messages[start..].iter().flat_map(|m| &m.tool_calls);
+    let earlier: Vec<&ToolCall> = calls.take_while(|c| c.id != call.id).collect();
+    1 + earlier.iter().rev().take_while(|c| c.name == call.name && c.arguments == call.arguments).count()
+}
