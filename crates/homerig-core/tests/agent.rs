@@ -11,7 +11,7 @@ use homerig_core::provider::{ChatRequest, OnUpdate, Provider};
 use homerig_core::reply::Reply;
 use homerig_core::session::{Session, SessionStore};
 use homerig_core::settings::{Hook, HookEvent};
-use homerig_core::types::{Message, Role, ToolCall};
+use homerig_core::types::{Message, Role, ToolCall, Usage};
 use homerig_core::workspace::Workspace;
 use homerig_core::{Error, Result};
 use serde_json::{json, Value};
@@ -24,6 +24,10 @@ enum Step {
     Both([(&'static str, Value); 2]),
     /// Answers only once as many requests as the barrier wants are waiting.
     Together(Arc<tokio::sync::Barrier>, &'static str),
+    /// A call, with the size of the chat as the server counts it.
+    Counted(u64, &'static str, Value),
+    /// The chat does not fit.
+    TooLong,
     /// The graphics card has no room.
     Full,
     /// Sends part of an answer, then fails.
@@ -56,6 +60,12 @@ impl Provider for Scripted {
                 tokio::time::timeout(std::time::Duration::from_secs(5), barrier.wait()).await.expect("they do not work side by side");
                 Ok(Reply { content: text.into(), ..Reply::default() })
             }
+            Step::Counted(tokens, name, arguments) => {
+                let call = ToolCall { id: "call_0".into(), name: name.into(), arguments: arguments.to_string() };
+                let usage = Usage { prompt_tokens: tokens, ..Usage::default() };
+                Ok(Reply { tool_calls: vec![call], usage: Some(usage), ..Reply::default() })
+            }
+            Step::TooLong => Err(Error::ChatTooLong("too long".into())),
             Step::Full => Err(Error::GraphicsFull { needed: Some(110) }),
             Step::Break(text) => {
                 on_update(&Reply { content: text.into(), ..Reply::default() });
@@ -270,6 +280,42 @@ async fn a_long_chat_is_summarized_for_the_model_but_kept_in_full() {
     let last = rig.model.seen.lock().unwrap().last().unwrap().clone();
     assert!(last[1].content.contains("SUMMARY") && last.len() < 12);
     assert_eq!(rig.session.messages.len(), 26);
+}
+
+fn with_history(rig: &mut Rig) {
+    for index in 0..6 {
+        rig.session.messages.push(Message::user(format!("question {index}")));
+        rig.session.messages.push(Message::assistant("answer"));
+    }
+}
+
+/// PolyStrata puts earlier thinking back into the chat, so the text alone
+/// says little about its size.
+#[tokio::test]
+async fn a_chat_is_shortened_once_the_server_counts_too_much() {
+    let mut rig = Rig::new(Decision::Once, vec![Step::Counted(30_000, "list_dir", json!({ "path": "." })), Step::Say("SUMMARY"), Step::Say("Done.")]);
+    with_history(&mut rig);
+    rig.go(Mode::Ask).await.unwrap();
+    let last = rig.model.seen.lock().unwrap().last().unwrap().clone();
+    assert!(last[1].content.contains("SUMMARY"));
+    assert_eq!(rig.session.messages.len(), 16, "the chat itself stays complete");
+}
+
+#[tokio::test]
+async fn a_chat_that_does_not_fit_is_shortened_and_sent_again() {
+    let mut rig = Rig::new(Decision::Once, vec![Step::TooLong, Step::Say("FIRST"), Step::TooLong, Step::Say("SECOND"), Step::Say("Done.")]);
+    with_history(&mut rig);
+    rig.go(Mode::Ask).await.unwrap();
+    let last = rig.model.seen.lock().unwrap().last().unwrap().clone();
+    assert_eq!(last.len(), 2, "only the instructions and the newest message with the summary");
+    assert!(last[1].content.contains("SECOND") && last[1].content.contains("do it"));
+    assert_eq!(rig.session.messages.last().unwrap().content, "Done.");
+}
+
+#[tokio::test]
+async fn a_chat_that_never_fits_says_so() {
+    let mut rig = Rig::new(Decision::Once, vec![Step::TooLong, Step::TooLong, Step::TooLong]);
+    assert!(rig.go(Mode::Ask).await.unwrap_err().to_string().contains("Start a new chat"));
 }
 
 #[tokio::test]

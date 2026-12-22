@@ -12,13 +12,33 @@ const IMAGE_CHARS: usize = 3_600;
 const MESSAGE_OVERHEAD: usize = 12;
 const TRIMMED_OUTPUT_CHARS: usize = 300;
 /// The latest messages always stay as they are.
-const KEEP_RECENT: usize = 6;
+pub const KEEP_RECENT: usize = 6;
 
 pub fn estimate_tokens(messages: &[Message], tools: &[ToolSpec]) -> u64 {
     let text = |m: &Message| m.content.len() + m.images.len() * IMAGE_CHARS + m.tool_calls.iter().map(|c| c.name.len() + c.arguments.len()).sum::<usize>();
     let messages: usize = messages.iter().map(|m| text(m) + MESSAGE_OVERHEAD).sum();
     let tools: usize = tools.iter().map(|t| t.name.len() + t.description.len() + t.parameters.to_string().len()).sum();
     ((messages + tools) / CHARS_PER_TOKEN) as u64
+}
+
+/// How much of the context the next request takes up. What the server counted
+/// goes first: PolyStrata, for one, puts earlier thinking back into the chat,
+/// which HomeRig does not see in what it sends.
+pub fn size(session: &Session, system: &str, tools: &[ToolSpec]) -> u64 {
+    let estimate = estimate_tokens(&view(session, system), tools);
+    match session.messages.get(session.counted_upto..) {
+        Some(newer) if session.counted_upto > 0 => estimate.max(session.counted_tokens + estimate_tokens(newer, &[])),
+        _ => estimate,
+    }
+}
+
+/// Cuts older tool output, and takes that off what the server counted.
+pub fn trim(session: &mut Session) {
+    let Some(upto) = next_trim(session) else { return };
+    let before = estimate_tokens(&view(session, ""), &[]);
+    session.trimmed_upto = upto;
+    let saved = before.saturating_sub(estimate_tokens(&view(session, ""), &[]));
+    session.counted_tokens = session.counted_tokens.saturating_sub(saved);
 }
 
 /// The messages to send to the model.
@@ -45,14 +65,15 @@ pub fn view(session: &Session, system: &str) -> Vec<Message> {
 }
 
 /// Where older tool output may be cut, if that is further than now.
-pub fn next_trim(session: &Session) -> Option<usize> {
+fn next_trim(session: &Session) -> Option<usize> {
     let upto = session.messages.len().saturating_sub(KEEP_RECENT);
     (upto > session.trimmed_upto).then_some(upto)
 }
 
-/// Where a summary may end: never between a tool call and its result.
-pub fn next_summary(session: &Session) -> Option<usize> {
-    let latest = session.messages.len().saturating_sub(KEEP_RECENT);
+/// Where a summary may end, if at least `keep` messages stay as they are:
+/// never between a tool call and its result.
+pub fn next_summary(session: &Session, keep: usize) -> Option<usize> {
+    let latest = session.messages.len().saturating_sub(keep);
     let start = session.summarized_upto + 1;
     (start..=latest).rev().find(|index| session.messages[*index].role != Role::Tool)
 }
@@ -106,7 +127,7 @@ mod tests {
     #[test]
     fn summary_replaces_old_messages_and_starts_with_a_user_message() {
         let mut session = long_session();
-        let upto = next_summary(&session).unwrap();
+        let upto = next_summary(&session, KEEP_RECENT).unwrap();
         assert_ne!(session.messages[upto].role, Role::Tool);
         session.summary = Some("did things".into());
         session.summarized_upto = upto;
@@ -114,6 +135,19 @@ mod tests {
         assert_eq!(messages[1].role, Role::User);
         assert!(messages[1].content.contains("did things"));
         assert_eq!(messages.len(), 2 + session.messages.len() - upto);
+    }
+
+    #[test]
+    fn what_the_server_counted_goes_before_the_estimate() {
+        let mut session = long_session();
+        let estimate = size(&session, "sys", &[]);
+        session.counted_tokens = 20_000;
+        session.counted_upto = session.messages.len() - 1;
+        assert!(size(&session, "sys", &[]) > 20_900, "the newest result is added");
+        trim(&mut session);
+        assert!(size(&session, "sys", &[]) < 21_000 - estimate / 2, "trimming counts");
+        session.counted_upto = 99;
+        assert!(size(&session, "sys", &[]) <= estimate, "a count for messages that are gone is ignored");
     }
 
     #[test]

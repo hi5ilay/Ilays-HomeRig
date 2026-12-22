@@ -157,7 +157,7 @@ impl Agent {
         let steps = if nested { MAX_NESTED_STEPS } else { MAX_STEPS };
         for _ in 0..steps {
             self.make_room(session, &turn).await?;
-            let reply = self.ask_patiently(session, &turn).await?;
+            let reply = self.ask_shorter(session, &turn).await?;
             if reply.tool_calls.is_empty() {
                 if reply.finish_reason.as_deref() == Some("length") {
                     self.notice(&turn, "The model reached its length limit, so the answer may be cut off.");
@@ -195,6 +195,22 @@ impl Agent {
         };
         let tools = tools::specs(!context.skills.is_empty(), nested).into_iter().chain(external).collect();
         Ok(Turn { options, cancel, tools, context, system, nested, helpers: HashMap::new() })
+    }
+
+    /// If the server says that the chat does not fit, sends less of it: first
+    /// without the older part, then with only the latest step.
+    async fn ask_shorter(&self, session: &mut Session, turn: &Turn<'_>) -> Result<Reply> {
+        for keep in [context::KEEP_RECENT, 1] {
+            match self.ask_patiently(session, turn).await {
+                Err(Error::ChatTooLong(_)) => {}
+                result => return result,
+            }
+            context::trim(session);
+            if let Some(upto) = context::next_summary(session, keep) {
+                self.summarize_older(session, turn, upto).await?;
+            }
+        }
+        self.ask_patiently(session, turn).await
     }
 
     /// There may be room again a moment later.
@@ -250,6 +266,8 @@ impl Agent {
         let measured = reply.usage.zip(writing).and_then(|(usage, time)| speed(usage.completion_tokens, time));
         if let Some(usage) = reply.usage {
             session.usage = usage;
+            session.counted_tokens = usage.prompt_tokens + usage.completion_tokens;
+            session.counted_upto = session.messages.len();
             self.record(turn, usage, measured);
         }
         let used = reply.usage.map_or_else(|| estimate_tokens(&messages, &turn.tools), |u| u.prompt_tokens + u.completion_tokens);
@@ -436,24 +454,26 @@ impl Agent {
     /// first old tool output, then a summary of the older messages.
     async fn make_room(&self, session: &mut Session, turn: &Turn<'_>) -> Result<()> {
         let limit = turn.options.context_tokens;
-        let size = |session: &Session| estimate_tokens(&context::view(session, &turn.system), &turn.tools);
+        let size = |session: &Session| context::size(session, &turn.system, &turn.tools);
         if size(session) <= limit * 7 / 10 {
             return Ok(());
         }
-        if let Some(upto) = context::next_trim(session) {
-            session.trimmed_upto = upto;
-        }
+        context::trim(session);
         if size(session) <= limit * 6 / 10 {
             return Ok(());
         }
-        let Some(upto) = context::next_summary(session) else { return Ok(()) };
+        let Some(upto) = context::next_summary(session, context::KEEP_RECENT) else { return Ok(()) };
+        self.summarize_older(session, turn, upto).await
+    }
+
+    async fn summarize_older(&self, session: &mut Session, turn: &Turn<'_>, upto: usize) -> Result<()> {
         self.notice(turn, "The chat is getting long, so the older part is being summarized for the model.");
         self.summarize(session, upto, turn.options, turn.cancel).await.map(|_| ())
     }
 
     /// Summarizes the older messages now, because the user asked for it.
     pub async fn compact(&self, session: &mut Session, options: &TurnOptions, cancel: &CancellationToken) -> Result<()> {
-        let upto = context::next_summary(session).ok_or_else(|| Error::tool("This chat is still too short to summarize."))?;
+        let upto = context::next_summary(session, context::KEEP_RECENT).ok_or_else(|| Error::tool("This chat is still too short to summarize."))?;
         let before = estimate_tokens(&context::view(session, ""), &[]);
         if !self.summarize(session, upto, options, cancel).await? {
             return Err(Error::tool("The model answered with an empty summary, so nothing was changed."));
@@ -478,6 +498,7 @@ impl Agent {
         }
         session.summary = Some(reply.content);
         session.summarized_upto = upto;
+        session.counted_upto = 0;
         Ok(true)
     }
 

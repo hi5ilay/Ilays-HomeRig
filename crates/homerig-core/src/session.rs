@@ -55,6 +55,11 @@ pub struct Session {
     /// Tool output before this message is sent to the model shortened.
     #[serde(default)]
     pub trimmed_upto: usize,
+    /// How much the server last counted, for the messages before `counted_upto`.
+    #[serde(default)]
+    pub counted_tokens: u64,
+    #[serde(default)]
+    pub counted_upto: usize,
     /// Something the model should know at the start of the next turn.
     #[serde(default)]
     pub note: Option<String>,
@@ -104,6 +109,8 @@ impl Session {
             summary: None,
             summarized_upto: 0,
             trimmed_upto: 0,
+            counted_tokens: 0,
+            counted_upto: 0,
             note: None,
             codex_thread: None,
             project: None,

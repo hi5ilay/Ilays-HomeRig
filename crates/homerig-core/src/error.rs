@@ -10,6 +10,8 @@ pub enum Error {
     /// loads. What the server has read so far is kept, so trying again is cheap.
     #[error("The model ran out of graphics memory.{} Try again, and if it keeps happening, restart the model: it may have set its own limit when it loaded.", needed.map(|mib| format!(" It needs {mib} MiB more.")).unwrap_or_default())]
     GraphicsFull { needed: Option<u64> },
+    #[error("This chat is too long for the model, even after shortening it. Start a new chat, or load the model with room for a longer one. The server said: {0}")]
+    ChatTooLong(String),
     #[error("The model server sent a reply HomeRig could not read: {0}")]
     BadReply(String),
     #[error("Stopped")]
@@ -43,10 +45,16 @@ fn needed_mib(message: &str) -> Option<u64> {
     message.split_once(" MiB more")?.0.rsplit('(').next()?.trim().parse().ok()
 }
 
+/// How different servers say that a chat does not fit.
+const TOO_LONG: [&str; 6] = ["exceeds the context window", "context_length_exceeded", "maximum context length", "exceeds the available context", "greater than the context length", "prompt is too long"];
+
 impl Error {
     pub fn server(status: u16, message: String) -> Self {
         if message.contains("not enough VRAM") {
             return Self::GraphicsFull { needed: needed_mib(&message) };
+        }
+        if TOO_LONG.iter().any(|text| message.contains(text)) {
+            return Self::ChatTooLong(message);
         }
         Self::Server { status, message }
     }
@@ -67,6 +75,12 @@ impl Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_a_chat_that_does_not_fit() {
+        let long = Error::server(400, "request exceeds the context window: prompt (34519 tokens) leaves no room to answer in the context (32768)".into());
+        assert!(matches!(long, Error::ChatTooLong(_)));
+    }
 
     #[test]
     fn explains_a_full_graphics_card() {
