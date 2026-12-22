@@ -172,6 +172,15 @@ fn temperatures(node: &Value, icon: &str, inside: bool) -> Vec<(String, f32)> {
     own.flatten().into_iter().chain(children).collect()
 }
 
+/// Whether a program is running, by the start of its file name.
+pub fn is_running(name: &str) -> bool {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    // Not knowing counts as no.
+    let Ok(mut system) = System::new() else { return false };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    system.processes().values().any(|p| p.name().to_string_lossy().starts_with(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

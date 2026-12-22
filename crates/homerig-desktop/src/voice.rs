@@ -109,9 +109,11 @@ pub async fn start_listening(app: AppHandle, state: State<'_, AppState>) -> Answ
     let path: PathBuf = model.file(voice.detect_language).path(&state.home);
     let mut listening = state.voice.listening.lock().unwrap_or_else(PoisonError::into_inner);
     if listening.is_none() {
+        // Said before the user speaks, not after.
+        model.check_memory()?;
         // A lost loudness reading does not matter; the next one follows.
         let recorder = Recorder::start(move |level| drop(app.emit("voice-level", level)))?;
-        *listening = Some(Listening { recorder, model: spawn_blocking(move || load(&path)) });
+        *listening = Some(Listening { recorder, model: spawn_blocking(move || model.check_memory().and_then(|()| load(&path))) });
     }
     Ok(true)
 }

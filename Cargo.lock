@@ -1853,6 +1853,8 @@ dependencies = [
  "tokio-util",
  "uuid",
  "whisper-rs",
+ "whisper-rs-sys",
+ "windows",
 ]
 
 [[package]]

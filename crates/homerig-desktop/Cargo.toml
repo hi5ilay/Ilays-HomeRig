@@ -30,3 +30,9 @@ uuid = { version = "1", features = ["v4"] }
 cpal = "0.17"
 sha2 = "0.11"
 whisper-rs = "0.16"
+# Despite its name, "force-debug" is what makes it fast: without it, release
+# builds on Windows lose the optimization flags and take over ten times longer.
+whisper-rs-sys = { version = "0.15", features = ["force-debug"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_SystemInformation"] }

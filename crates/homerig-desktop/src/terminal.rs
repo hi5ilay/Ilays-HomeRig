@@ -18,6 +18,25 @@ struct Terminal {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    process: Option<u32>,
+}
+
+impl Terminal {
+    /// Ends the program and everything it started, such as a server.
+    fn end(mut self) {
+        #[cfg(windows)]
+        if let Some(process) = self.process {
+            let mut command = std::process::Command::new("taskkill");
+            command.args(["/T", "/F", "/PID", &process.to_string()]);
+            std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+            // It may have ended already.
+            let _ = command.output();
+        }
+        let _ = self.killer.kill();
+        // Windows waits here until the last output has been read, which needs
+        // the window. Waiting for it while the window closes would never end.
+        std::thread::spawn(move || drop(self));
+    }
 }
 
 #[derive(Default)]
@@ -26,10 +45,8 @@ pub struct Terminals(Mutex<HashMap<String, Terminal>>);
 impl Terminals {
     /// Nothing that was started here stays behind when HomeRig closes.
     pub fn close_all(&self) {
-        for (_, mut terminal) in self.all().drain() {
-            // It may have ended already.
-            let _ = terminal.killer.kill();
-        }
+        let open = std::mem::take(&mut *self.all());
+        open.into_values().for_each(Terminal::end);
     }
 
     fn all(&self) -> MutexGuard<'_, HashMap<String, Terminal>> {
@@ -74,7 +91,7 @@ pub fn launch(app: &AppHandle, launch: Launch, cols: u16, rows: u16) -> Result<S
     let mut reader = pair.master.try_clone_reader().map_err(text)?;
     let writer = pair.master.take_writer().map_err(text)?;
     let id = uuid::Uuid::new_v4().to_string();
-    app.state::<AppState>().terminals.all().insert(id.clone(), Terminal { master: pair.master, writer, killer: child.clone_killer() });
+    app.state::<AppState>().terminals.all().insert(id.clone(), Terminal { master: pair.master, writer, killer: child.clone_killer(), process: child.process_id() });
     let send = {
         let (app, id) = (app.clone(), id.clone());
         move |data: Option<String>, ended: bool| {
@@ -147,10 +164,8 @@ pub fn resize_terminal(state: State<'_, AppState>, id: String, cols: u16, rows: 
 #[tauri::command]
 pub async fn close_terminal(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let closed = state.terminals.all().remove(&id);
-    if let Some(mut terminal) = closed {
-        // It may have ended already. Dropping the rest closes what it started.
-        let _ = terminal.killer.kill();
-        std::thread::spawn(move || drop(terminal));
+    if let Some(terminal) = closed {
+        tauri::async_runtime::spawn_blocking(|| terminal.end()).await.map_err(text)?;
     }
     Ok(())
 }

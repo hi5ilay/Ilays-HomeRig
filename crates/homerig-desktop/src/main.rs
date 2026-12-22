@@ -67,6 +67,7 @@ fn main() {
             accounts::set_options,
             accounts::save_image,
             polystrata::polystrata,
+            polystrata::polystrata_runs,
             polystrata::pick_polystrata,
             polystrata::start_polystrata,
             terminal::open_terminal,

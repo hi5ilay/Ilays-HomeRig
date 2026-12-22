@@ -26,6 +26,8 @@ pub struct Model {
     pub id: &'static str,
     pub name: &'static str,
     pub about: &'static str,
+    /// What it takes to load it and to write something down.
+    memory_mb: u64,
     english: File,
     /// `None` when one file does all languages.
     all: Option<File>,
@@ -36,6 +38,7 @@ pub const MODELS: [Model; 4] = [
         id: "turbo",
         name: "Large v3 Turbo",
         about: "Most accurate, slowest",
+        memory_mb: 1700,
         english: File { name: "ggml-large-v3-turbo-q5_0.bin", bytes: 574_041_195, sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2" },
         all: None,
     },
@@ -43,6 +46,7 @@ pub const MODELS: [Model; 4] = [
         id: "small",
         name: "Small",
         about: "Good, and lighter",
+        memory_mb: 800,
         english: File { name: "ggml-small.en-q5_1.bin", bytes: 190_098_681, sha256: "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30" },
         all: Some(File { name: "ggml-small-q5_1.bin", bytes: 190_085_487, sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb" }),
     },
@@ -50,6 +54,7 @@ pub const MODELS: [Model; 4] = [
         id: "base",
         name: "Base",
         about: "Fast, for simple sentences",
+        memory_mb: 500,
         english: File { name: "ggml-base.en.bin", bytes: 147_964_211, sha256: "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002" },
         all: Some(File { name: "ggml-base.bin", bytes: 147_951_465, sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe" }),
     },
@@ -57,6 +62,7 @@ pub const MODELS: [Model; 4] = [
         id: "tiny",
         name: "Tiny",
         about: "Fastest, most mistakes",
+        memory_mb: 400,
         english: File { name: "ggml-tiny.en.bin", bytes: 77_704_715, sha256: "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f" },
         all: Some(File { name: "ggml-tiny.bin", bytes: 77_691_713, sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21" }),
     },
@@ -67,6 +73,21 @@ pub fn model(id: &str) -> Option<&'static Model> {
 }
 
 impl Model {
+    /// Whisper ends the whole program when it gets no memory, so this has to
+    /// be asked before it starts.
+    pub fn check_memory(&self) -> Result<(), String> {
+        let free = free_memory_mb();
+        if free >= self.memory_mb {
+            return Ok(());
+        }
+        Err(format!(
+            "Not enough memory for {}: it needs {:.1} GB and Windows has {:.1} GB left. Close a big program or pick a smaller voice model.",
+            self.name,
+            self.memory_mb as f64 / 1000.0,
+            free as f64 / 1000.0,
+        ))
+    }
+
     pub fn file(&self, detects_language: bool) -> &File {
         self.all.as_ref().filter(|_| detects_language).unwrap_or(&self.english)
     }
@@ -116,6 +137,25 @@ impl File {
         let sha256: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
         if sha256 == self.sha256 { Ok(()) } else { Err("The download was damaged. Please try again.".into()) }
     }
+}
+
+/// What programs can still reserve. Windows can run out of this while there
+/// is still free RAM.
+#[cfg(windows)]
+fn free_memory_mb() -> u64 {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: the structure is ours and says how long it is.
+    match unsafe { GlobalMemoryStatusEx(&mut status) } {
+        Ok(()) => status.ullAvailPageFile / 1_000_000,
+        // Not knowing is no reason to refuse.
+        Err(_) => u64::MAX,
+    }
+}
+
+#[cfg(not(windows))]
+fn free_memory_mb() -> u64 {
+    u64::MAX
 }
 
 pub fn load(path: &Path) -> Result<WhisperContext, String> {
@@ -198,6 +238,9 @@ mod tests {
         assert!(small.file(false).name.contains(".en") && !small.file(true).name.contains(".en"));
         assert_eq!(model("turbo").unwrap().file(true).name, model("turbo").unwrap().file(false).name);
         assert!(model("huge").is_none());
+        assert!(free_memory_mb() > 0);
+        let greedy = Model { id: "", name: "Big", about: "", memory_mb: u64::MAX, english: File { name: "", bytes: 0, sha256: "" }, all: None };
+        assert!(cfg!(not(windows)) || greedy.check_memory().unwrap_err().contains("Not enough memory for Big"));
         assert_eq!((window(16_000), window(16_000 * 4), window(16_000 * 10), window(16_000 * 60)), (768, 512, 628, 1500));
         let mut long = vec![0.5; 16_000 * 40];
         long[16_000 * 18..16_000 * 19].fill(0.0);
@@ -212,6 +255,7 @@ mod tests {
     fn writes_down_recordings() {
         let started = std::time::Instant::now();
         let context = load(Path::new(&std::env::var("VOICE_MODEL").unwrap())).unwrap();
+        println!("FREE {}", free_memory_mb());
         println!("LOAD {:.2}", started.elapsed().as_secs_f32());
         assert!(transcribe(&context, &[0.0; 32_000], false, "").is_err());
         let words = std::env::var("VOICE_WORDS").unwrap_or_default();

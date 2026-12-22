@@ -55,6 +55,12 @@ pub fn polystrata(state: State<'_, AppState>) -> Option<Installed> {
     Some(Installed { scripts: scripts(&folder), folder })
 }
 
+/// Also when it was started outside HomeRig.
+#[tauri::command]
+pub fn polystrata_runs() -> bool {
+    homerig_core::hardware::is_running("strata-poly")
+}
+
 #[tauri::command]
 pub async fn pick_polystrata(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Settings>, String> {
     let (send, picked) = tokio::sync::oneshot::channel();

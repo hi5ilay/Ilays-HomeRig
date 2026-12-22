@@ -33,11 +33,22 @@ function drawPolyStrata(installed) {
   if (!installed) return entry("PolyStrata", "Start your models from here. The key is set up for you.", button("Choose its folder", pickPolyStrata, { class: "solid" }));
   const name = (script) => script.replace(/^run-/, "").replace(/\.(bat|sh)$/, "");
   return el("div", {}, entry("PolyStrata", installed.folder, button("Change folder", pickPolyStrata)),
-    ...installed.scripts.map((script) => entry(name(script), "Runs in the shell panel until you close its tab", button("Start", () => startPolyStrata(script, name(script)), { class: "solid" }))));
+    ...installed.scripts.map((script) => entry(name(script), "Runs in the shell panel until you close its tab", button("Start", (event) => checkAndStart(event.currentTarget, script, name(script)), { class: "solid" }))));
 }
 
 async function pickPolyStrata() {
   app.use(await call("pick_polystrata"));
+}
+
+/** Two at once take twice the memory, so the second one needs a second click. */
+async function checkAndStart(pressed, script, name) {
+  const isSure = pressed.textContent === "Start anyway";
+  if (!isSure && await call("polystrata_runs")) {
+    pressed.textContent = "Start anyway";
+    toast("PolyStrata is already running. A second one needs the same memory again, so close the other one first, or connect to it with Another server.", 9);
+    return;
+  }
+  await startPolyStrata(script, name);
 }
 
 async function startPolyStrata(script, name) {
